@@ -15,8 +15,7 @@ use oxpanel_daemon::apps::catalogue::{parse_wp_version, Source};
 use oxpanel_daemon::apps::fetch::parse_checksum;
 use oxpanel_daemon::apps::scripts::{install_script, wp_config, InstallParams};
 use oxpanel_daemon::apps::validate::{
-    version_of, AdminEmail, AdminUser, AppJobId, AppKey, InstallationId, Locale, SiteTitle,
-    SubPath,
+    version_of, AdminEmail, AdminUser, AppJobId, AppKey, InstallationId, Locale, SiteTitle, SubPath,
 };
 use oxpanel_daemon::apps::worker::parse_outcome;
 
