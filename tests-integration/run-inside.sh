@@ -3024,7 +3024,8 @@ oxpanel-ctl web error-page-set "$WT" 404 --file /tmp/wt-404.html >/dev/null
 check "the site is removed" grep -q '^removed=true' <(oxpanel-ctl vhost remove "$WT")
 check "its password files are gone" test ! -e "/etc/nginx/oxpanel-auth/$WT"
 check "its error pages are gone" test ! -e "/home/webt/.oxpanel/error-pages/$WT"
-check "nothing answers for it" test "$(wt_code http://127.0.0.1/members/s.html)" != 401
+# A reload is graceful: the old workers finish what they hold first.
+check "nothing answers for it" bash -c 'for i in $(seq 1 50); do [ "$(wt_code http://127.0.0.1/members/s.html)" != 401 ] && exit 0; sleep 0.1; done; exit 1'
 rm -f /var/lib/oxpanel-acme/challenges/wt-probe-token /tmp/wt-404.html
 oxpanel-ctl tenant delete webt --remove-home >/dev/null
 oxpanel-ctl tenant delete webu --remove-home >/dev/null
@@ -3132,7 +3133,8 @@ elif [ -f /usr/share/phpMyAdmin/index.php ] && [ -x /usr/sbin/php-fpm ] && [ -x 
   systemctl restart oxpanel-daemon
   check "switched off: its server, registration, certificate and service are gone" eventually 20 bash -c 'test ! -e /etc/nginx/conf.d/oxpanel-db-browser.conf && test ! -e /etc/oxpanel/host-certificates.d/db-browser.conf && test ! -e "$0" && ! systemctl -q is-active oxpanel-db-browser' "$CRT"
   check "phpMyAdmin's configuration stays signon-only" grep -q "'signon'" /etc/phpMyAdmin/config.inc.php
-  sed -i "/ $DBN\$/d" /etc/hosts
+  # /etc/hosts is a bind mount in the container: rewrite it in place (sed -i renames).
+  grep -v " $DBN\$" /etc/hosts > /tmp/dbb-hosts; cat /tmp/dbb-hosts > /etc/hosts; rm -f /tmp/dbb-hosts
   check "nginx -t passes" nginx -t
   check "no drift after the database browser" grep -q '^drifts=0$' <(oxpanel-ctl host reconcile)
 else
