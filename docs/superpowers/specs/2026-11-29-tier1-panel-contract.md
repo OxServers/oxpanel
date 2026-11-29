@@ -38,6 +38,12 @@ reasoning behind each lives in the design records
   database browser's session limit in `HostInfo.db_browser`, the apps in their
   list responses. Show the limit, and expect `…limit_reached` refusals anyway
   (another client may have used the last slot).
+- **When a change is in force.** An RPC that changes a site's Nginx
+  configuration returns once the configuration passed `nginx -t` and Nginx
+  was told to reload. Nginx's reload is graceful: its old workers may answer
+  for a moment longer (well under a second on a normal host). A panel that
+  shows "protected" or "blocked" right away is correct; one that tests the
+  answer itself should allow for that moment.
 - **Dry run.** The engine's `--dry-run` mode (in-memory fake operating system)
   answers every RPC of this contract; what it emulates is listed per part.
   The console's end-to-end tests run against it.
