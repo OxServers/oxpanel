@@ -978,6 +978,8 @@ needs to confirm a site is live, poll it.
 | `/var/lib/oxpanel/dns-zones/<zone>.json` | `root 0600` | DNS zone record: tenant, serial, the tenant's records, DNSSEC on/off |
 | `/etc/named/oxpanel/` | `root:named 0750`, files `0640` | OxPanel's BIND configuration (`named.conf`, `zones.conf`, `rndc.conf`) and keys (`rndc.key`, `transfer.key` — secrets) |
 | `/var/lib/oxpanel-dns/{zones,keys,data}` | `root:named 0750`; keys `named 0700` | zone files (and the server's signed copies), DNSSEC keys (private halves `named 0600`), the server's working directory; SELinux `named_cache_t` |
+| `/etc/nginx/oxpanel-auth/<domain>/<hash>.htpasswd` | directories `root:nginx 0750`, files `root:nginx 0640` | password files of a site's protected folders (`user:$2y$…` bcrypt hashes; engine 0.4.0) |
+| `/home/<username>/.oxpanel/error-pages/<domain>/<code>.html` | `<t>:<t>` + ACL `user:nginx:r-x` (+ default) on the site's directory | a site's custom error pages, written as the account; SELinux equivalence to `/usr/share/nginx/html` per site |
 
 Records are the source of truth for *what OxPanel owns*. Back up
 `/var/lib/oxpanel` together with `/home` and `/etc/nginx/oxpanel.d`. The
@@ -1739,6 +1741,67 @@ registrations render (`HOST_CERTIFICATE_CHALLENGE_DRIFT`).
 files (`/etc/fail2ban/jail.d/50-oxpanel-*.local`), with a plain-words
 `login_banning_detail=` line otherwise; the engine only reads the files and asks
 systemd whether `fail2ban.service` is active.
+
+### 9.5 Web tools: redirects, error pages, protected folders, blocked addresses
+
+Engine 0.4.0. Four per-site tools a customer manages through the panel (or
+an operator with `oxpanel-ctl web …`); nothing to install or switch on. Each
+change rewrites the site's server block, checks it with `nginx -t`, reloads,
+and puts the old file back if Nginx refuses. A suspended account's sites
+cannot be changed (`account_suspended`); while suspended a site answers 503
+for everything except a blocked address, which keeps getting 403.
+
+```sh
+# Redirects: the whole list at once (no --rule clears it).
+sudo oxpanel-ctl web redirects-set example.com \
+  --rule "exact /old.html https://example.com/new.html" \
+  --rule "prefix /blog https://news.example.com/ 308 keep-path keep-query"
+sudo oxpanel-ctl web redirects example.com
+# Custom error pages (401 403 404 500 502 503 504; HTML up to 64 KiB).
+sudo oxpanel-ctl web error-page-set example.com 404 --file 404.html
+sudo oxpanel-ctl web error-page-reset example.com 404
+# Password-protected folders ("/" protects the whole site); passwords on stdin.
+sudo oxpanel-ctl web folder-set example.com /members --realm "Members"
+echo 'a-long-password' | sudo oxpanel-ctl web folder-user-set example.com /members ann
+sudo oxpanel-ctl web folder-set example.com /members --disabled   # keep the users, stop asking
+# Blocked addresses and networks (the whole list at once; no --entry clears it).
+sudo oxpanel-ctl web ip-block-set example.com --entry 192.0.2.0/24=scanner --entry 2001:db8::1
+```
+
+What an operator should know:
+
+- **Redirects** are Nginx locations: an exact match wins over a prefix, the
+  longest prefix over a shorter one; the order of the list is only for
+  display. A redirect may not lie inside (or contain) a protected folder,
+  and a whole-site redirect is the site's only rule. Targets on a name the
+  engine serves for something else (the mail host name, the panel's name,
+  another account's `webmail.` names) and loops are refused.
+- **Error pages** are files in the customer's home
+  (`~/.oxpanel/error-pages/<domain>/`), so they count against its disk quota
+  and come back with a restore of the home. The customer may edit or delete
+  them over SFTP; a deleted page makes Nginx show its own
+  (`host reconcile` says `ERROR_PAGE_MISSING`). Pages that PHP or an
+  application produce themselves (a WordPress 404) are shown as they are.
+- **Protected folders** use HTTP Basic authentication: over plain HTTP the
+  password crosses the network readable — give the site a certificate and
+  turn on the redirect to HTTPS. Password files are in
+  `/etc/nginx/oxpanel-auth/` (bcrypt `$2y$` with cost 8 — Nginx checks the
+  password on every request, so a higher cost would slow every protected
+  page); no customer can read them. Nested folders: the innermost one asks.
+  A folder protects the URL path Nginx serves; an application that serves the
+  same content under another URL (its own routes) needs its own login.
+- **Blocked addresses** are checked before anything else of the site, on
+  both ports; the ACME challenges stay reachable (so certificates keep
+  renewing). The address is the TCP peer: behind a proxy or CDN in front of
+  this host, the blocker sees the proxy.
+- **Removal**: removing a site removes its password files and, as the
+  account, its error pages. `host reconcile` reports a password file that
+  differs from its record (`WEB_AUTH_FILE_DRIFT`) or that nothing accounts
+  for (`ORPHAN_WEB_AUTH_FILE`); a restart of the engine writes them again
+  from the records.
+- **Limits** (constants): 100 redirects, 20 protected folders with 100 users
+  each, 500 blocked entries per site; `host info` prints them
+  (`web_tools max_redirects=…`).
 
 ## 10. Troubleshooting
 

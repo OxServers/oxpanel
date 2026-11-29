@@ -775,8 +775,20 @@ impl BackupService {
     ) -> Result<()> {
         fsutil::ensure_dir(&tenant_dir(&self.ctx.config.backup_dir, name), DIR_MODE)?;
         fsutil::ensure_dir(dir, DIR_MODE)?;
-        let mut bytes = serde_json::to_vec_pretty(&RecordsMember { tenant, vhosts })
-            .map_err(|e| Error::Internal(format!("serialise records member: {e}")))?;
+        // Protected folders' password hashes stay on the host: a backup's
+        // members can be downloaded (ReadBackupMember).
+        let vhosts: Vec<VHostRecord> = vhosts
+            .iter()
+            .map(|v| VHostRecord {
+                web: v.web.without_hashes(),
+                ..v.clone()
+            })
+            .collect();
+        let mut bytes = serde_json::to_vec_pretty(&RecordsMember {
+            tenant,
+            vhosts: &vhosts,
+        })
+        .map_err(|e| Error::Internal(format!("serialise records member: {e}")))?;
         bytes.push(b'\n');
         fsutil::write_atomic(&dir.join(RECORDS_MEMBER), &bytes, FILE_MODE)?;
         for member in objects {

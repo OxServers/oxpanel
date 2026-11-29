@@ -123,6 +123,10 @@ pub struct VHostRecord {
     /// Whether DNS hosting gives the site's names address records.
     #[serde(default)]
     pub dns: DnsChoice,
+    /// Redirects, custom error pages, protected folders, IP blocker (engine
+    /// 0.4.0). Not written while empty.
+    #[serde(default, skip_serializing_if = "crate::webtools::WebTools::is_empty")]
+    pub web: crate::webtools::WebTools,
 }
 
 /// A site's DNS hosting setting.
@@ -1149,6 +1153,7 @@ mod tests {
             auto_https: AutoHttpsChoice::On,
             php_settings: crate::php_settings::PhpSettings::default(),
             dns: DnsChoice::On,
+            web: crate::webtools::WebTools::default(),
         };
         assert!(s.save_vhost(&v).is_err());
     }

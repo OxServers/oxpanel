@@ -100,10 +100,15 @@ enum Cmd {
     /// the queue.
     #[command(subcommand)]
     Mail(mail::MailCmd),
+    /// A site's redirects, custom error pages, password-protected folders
+    /// and blocked addresses.
+    #[command(subcommand)]
+    Web(web::WebCmd),
 }
 
 mod dns;
 mod mail;
+mod web;
 
 #[derive(Subcommand, Debug)]
 enum SftpCmd {
@@ -585,6 +590,7 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Cmd::BackupSchedule(cmd) => essentials::run_schedule(&mut c, cmd).await?,
         Cmd::Dns(cmd) => dns::run_dns(&mut c, cmd).await?,
         Cmd::Mail(cmd) => mail::run_mail(&mut c, cmd).await?,
+        Cmd::Web(cmd) => web::run_web(&mut c, cmd).await?,
     })
 }
 
@@ -1246,6 +1252,19 @@ fn print_host_extras(i: &pb::HostInfo) {
         say!("login_banning_detail={}", b.detail);
     }
     say!("host_certificates={}", i.host_certificates.len());
+    // Engine 0.4.0: the web tools' limits.
+    if let Some(w) = &i.web_tool_limits {
+        let codes: Vec<String> = w.error_page_codes.iter().map(ToString::to_string).collect();
+        say!(
+            "web_tools max_redirects={} max_protected_folders={} max_folder_users={} max_ip_block_entries={} max_error_page_bytes={} error_page_codes={}",
+            w.max_redirects,
+            w.max_protected_folders,
+            w.max_folder_users,
+            w.max_ip_block_entries,
+            w.max_error_page_bytes,
+            codes.join(",")
+        );
+    }
 }
 
 /// One host certificate, as `key=value` lines.

@@ -24,6 +24,12 @@ pub enum Error {
     #[error("{}: {detail}", code.as_str())]
     Mail { code: MailCode, detail: String },
 
+    /// A web-tools request (redirects, error pages, protected folders, IP
+    /// blocker) that cannot be done; the message starts with the code (see
+    /// [`WebCode`]).
+    #[error("{}: {detail}", code.as_str())]
+    Web { code: WebCode, detail: String },
+
     /// A request field failed validation. Safe to return verbatim.
     #[error("invalid {field}: {reason}")]
     InvalidInput { field: &'static str, reason: String },
@@ -365,6 +371,7 @@ impl Error {
                 | Self::TenantHasDnsZones(_)
                 | Self::Mail { .. }
                 | Self::TenantHasMailDomains(_)
+                | Self::Web { .. }
         )
     }
 }
@@ -435,6 +442,7 @@ impl From<Error> for Status {
             | Error::TaskLimitReached { .. }
             | Error::BackupNoSpace { .. } => Status::resource_exhausted(message),
             Error::Mail { code, .. } => code.status(message),
+            Error::Web { code, .. } => code.status(message),
             Error::Unauthorised => Status::permission_denied(message),
             Error::FileRefused { fault, .. } => file_status(fault, message),
             Error::CommandTimeout { .. } => Status::deadline_exceeded(message),
@@ -525,6 +533,109 @@ impl Error {
     }
 }
 
+/// The stable codes of web-tools refusals (engine 0.4.0): the first word of
+/// the message, as for [`MailCode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebCode {
+    /// The account is suspended: its sites cannot be changed (same string as
+    /// email's).
+    AccountSuspended,
+    /// A per-site limit (redirects, folders, users, IP entries) is reached.
+    LimitReached,
+    /// A path under the ACME challenge path or the internal error-page path.
+    ReservedPath,
+    /// Two redirects with the same source.
+    RedirectDuplicateSource,
+    /// The redirect (or a chain of the site's redirects) leads back to itself.
+    RedirectLoop,
+    /// The target is a name the engine serves for something else.
+    RedirectReservedTarget,
+    /// A whole-site redirect together with other redirects or protected folders.
+    SiteRedirectExclusive,
+    /// A redirect source overlaps a protected folder (or the whole site is protected).
+    OverlapsProtectedFolder,
+    FolderNotFound,
+    FolderUserNotFound,
+    /// The same address or network twice in the list.
+    IpDuplicate,
+    /// `0.0.0.0/0` or `::/0` without `block_everyone`.
+    BlockEveryoneUnconfirmed,
+    /// Not a code an error page can be set for.
+    ErrorPageCodeUnsupported,
+    ErrorPageTooLarge,
+    WeakPassword,
+}
+
+impl WebCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AccountSuspended => "account_suspended",
+            Self::LimitReached => "web_limit_reached",
+            Self::ReservedPath => "reserved_path",
+            Self::RedirectDuplicateSource => "redirect_duplicate_source",
+            Self::RedirectLoop => "redirect_loop",
+            Self::RedirectReservedTarget => "redirect_reserved_target",
+            Self::SiteRedirectExclusive => "site_redirect_exclusive",
+            Self::OverlapsProtectedFolder => "overlaps_protected_folder",
+            Self::FolderNotFound => "folder_not_found",
+            Self::FolderUserNotFound => "folder_user_not_found",
+            Self::IpDuplicate => "ip_duplicate",
+            Self::BlockEveryoneUnconfirmed => "block_everyone_unconfirmed",
+            Self::ErrorPageCodeUnsupported => "error_page_code_unsupported",
+            Self::ErrorPageTooLarge => "error_page_too_large",
+            Self::WeakPassword => "weak_password",
+        }
+    }
+
+    /// Every code, for the contract test.
+    pub const ALL: [Self; 15] = [
+        Self::AccountSuspended,
+        Self::LimitReached,
+        Self::ReservedPath,
+        Self::RedirectDuplicateSource,
+        Self::RedirectLoop,
+        Self::RedirectReservedTarget,
+        Self::SiteRedirectExclusive,
+        Self::OverlapsProtectedFolder,
+        Self::FolderNotFound,
+        Self::FolderUserNotFound,
+        Self::IpDuplicate,
+        Self::BlockEveryoneUnconfirmed,
+        Self::ErrorPageCodeUnsupported,
+        Self::ErrorPageTooLarge,
+        Self::WeakPassword,
+    ];
+
+    pub(crate) fn status(self, message: String) -> Status {
+        match self {
+            Self::AccountSuspended
+            | Self::OverlapsProtectedFolder
+            | Self::SiteRedirectExclusive => Status::failed_precondition(message),
+            Self::LimitReached => Status::resource_exhausted(message),
+            Self::FolderNotFound | Self::FolderUserNotFound => Status::not_found(message),
+            Self::ReservedPath
+            | Self::RedirectDuplicateSource
+            | Self::RedirectLoop
+            | Self::RedirectReservedTarget
+            | Self::IpDuplicate
+            | Self::BlockEveryoneUnconfirmed
+            | Self::ErrorPageCodeUnsupported
+            | Self::ErrorPageTooLarge
+            | Self::WeakPassword => Status::invalid_argument(message),
+        }
+    }
+}
+
+impl Error {
+    /// A web-tools refusal with its stable code.
+    pub fn web(code: WebCode, detail: impl Into<String>) -> Self {
+        Self::Web {
+            code,
+            detail: detail.into(),
+        }
+    }
+}
+
 /// The status of a file-manager refusal.
 fn file_status(fault: crate::files_worker::Fault, message: String) -> Status {
     use crate::files_worker::Fault;
@@ -567,6 +678,34 @@ mod tests {
         assert_eq!(s.code(), Code::Internal);
         assert!(!s.message().contains("secret"));
         assert!(!s.message().contains("disk"));
+    }
+
+    #[test]
+    fn web_codes_are_prefixes_with_their_status() {
+        let expect = |c: WebCode| match c {
+            WebCode::AccountSuspended
+            | WebCode::OverlapsProtectedFolder
+            | WebCode::SiteRedirectExclusive => Code::FailedPrecondition,
+            WebCode::LimitReached => Code::ResourceExhausted,
+            WebCode::FolderNotFound | WebCode::FolderUserNotFound => Code::NotFound,
+            _ => Code::InvalidArgument,
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for c in WebCode::ALL {
+            assert!(seen.insert(c.as_str()), "{} twice", c.as_str());
+            let s: Status = Error::web(c, "why").into();
+            assert_eq!(s.code(), expect(c), "{}", c.as_str());
+            assert_eq!(s.message(), format!("{}: why", c.as_str()));
+        }
+        // The same string as email's, so a panel handles both alike.
+        assert_eq!(
+            WebCode::AccountSuspended.as_str(),
+            MailCode::AccountSuspended.as_str()
+        );
+        assert_eq!(
+            WebCode::WeakPassword.as_str(),
+            MailCode::WeakPassword.as_str()
+        );
     }
 
     #[test]

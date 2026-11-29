@@ -511,6 +511,7 @@ php_value[memory_limit] = 256M
                 ..PhpSettings::default()
             },
             dns: crate::records::DnsChoice::On,
+            web: crate::webtools::WebTools::default(),
         };
         let stored = vec![
             vhost("b.example", true, Some(512)),

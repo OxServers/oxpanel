@@ -150,6 +150,7 @@ run_phase() { # <NN> → script name
         fi;;
     25) run_remote 25-product "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/25-product.sh" || rc=$?;;
     20) run_remote 20-integration "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/20-integration.sh" || rc=$?;;
+    22) run_remote 22-tier1-web "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/22-tier1-web.sh" || rc=$?;;
     30) run_remote 30-selinux "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/30-selinux.sh" || rc=$?;;
     40) run_remote 40-sandbox "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/40-sandbox.sh" || rc=$?;;
     50) run_remote 50-resume "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/50-resume.sh" || rc=$?;;

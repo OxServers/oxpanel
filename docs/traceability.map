@@ -1195,3 +1195,50 @@
 [Operations] Login banning status
   unit host enabled_jails_are_read_from_a_jail_file
   unit host info_reports_login_banning_and_public_addresses
+
+[Web tools] Redirects
+  unit webtools/tests a_static_site_with_every_tool_renders_exactly
+  unit webtools/tests exact_and_prefix_redirects_render_every_combination
+  unit webtools/tests a_whole_site_redirect_replaces_the_body_and_keeps_acme
+  unit webtools/tests rules_are_parsed_strictly
+  unit webtools/tests list_checks_find_duplicates_loops_overlaps_and_exclusivity
+  unit webtools/tests redirects_and_ip_blocklists_through_the_service
+  unit webtools/tests redirect_targets_the_engine_serves_for_something_else_are_refused
+  it tier1_properties accepted_targets_cannot_leave_their_quotes
+  it tier1_properties hostile_records_cannot_change_a_server_block
+  it crash_safety_tier1 web_tools_survive_interruption_at_every_command
+  sh tests-integration/run-inside.sh a prefix redirect keeps the rest of the path and the query (308)
+  sh tests-integration/run-inside.sh a decoded CR LF never reaches the Location header
+  sh tests-integration/run-inside.sh a loop is refused (redirect_loop)
+[Web tools] Custom error pages
+  unit webtools/tests error_pages_are_written_as_the_account_and_readable_by_the_web_server
+  unit webtools/tests a_planted_symlink_is_not_followed_when_writing_a_page
+  it crash_safety_tier1 web_tools_survive_interruption_at_every_command_with_selinux
+  sh tests-integration/run-inside.sh a missing page shows it, with status 404
+  sh tests-integration/run-inside.sh a page replaced by a symlink is not followed
+  sh tests-integration/run-inside.sh its file is gone (removed as the account)
+[Web tools] Password-protected folders
+  unit webtools/tests folders_users_and_password_files
+  unit webtools/tests protected_folders_nest_the_sites_own_handlers
+  unit webtools/tests the_whole_site_can_be_protected
+  unit webtools/tests a_rejected_configuration_puts_the_old_password_files_back
+  it tier1_properties accepted_realms_users_and_passwords_are_plain
+  sh tests-integration/run-inside.sh with credentials: 200 and the file
+  sh tests-integration/run-inside.sh the account cannot read it
+  sh tests-integration/run-inside.sh no way round it:
+[Web tools] IP blocker
+  unit webtools/tests ip_lists_are_canonical_and_need_a_confirmation_for_everyone
+  unit webtools/tests https_mirrors_the_tools_and_the_redirect_to_https_is_guarded_too
+  it tier1_properties ip_entries_round_trip
+  sh tests-integration/run-inside.sh the blocked address gets 403
+  sh tests-integration/run-inside.sh the ACME path stays reachable from the blocked address
+[Web tools] Suspension, removal, backups
+  unit webtools/tests suspension_refuses_changes_and_keeps_the_blocker
+  unit webtools/tests configure_keeps_the_tools_and_removal_takes_everything
+  unit webtools/tests a_suspended_site_keeps_only_the_ip_guard
+  unit webtools/tests without_tools_the_file_is_what_it_was_before_they_existed
+  sh tests-integration/run-inside.sh suspended: the blocked address still gets 403
+  sh tests-integration/run-inside.sh its password files are gone
+[Web tools] Reconcile
+  unit webtools/tests reconcile_reports_password_files_and_missing_pages
+  sh tests-integration/run-inside.sh no web drift

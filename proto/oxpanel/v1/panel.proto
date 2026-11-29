@@ -347,6 +347,33 @@ service OxPanelEngine {
   // matches its record is FAILED_PRECONDITION. Needs `vhost` (it is the
   // account's data, like ReadFile).
   rpc ReadBackupMember(ReadBackupMemberRequest) returns (ReadBackupMemberResponse);
+  // --- Tier 1: web tools — redirects, custom error pages, password-protected
+  // folders, IP blocker (engine 0.4.0) ---------------------------------------
+  // All per site. Reads need `read`, changes `vhost`. A change to a site of a
+  // suspended account is refused with `account_suspended`
+  // (FAILED_PRECONDITION); reads work. Refusals a panel must tell apart start
+  // with a stable code, "code: detail" (see the panel contract). Each change
+  // renders the site's server block, checks it with `nginx -t` and activates
+  // it; repeating a request is safe.
+  //
+  // The ordered list of a site's redirects, replaced as a whole.
+  rpc ListRedirects(ListRedirectsRequest) returns (RedirectList);
+  rpc SetRedirects(SetRedirectsRequest) returns (RedirectList);
+  // Custom error pages: which codes have one; set one (the HTML is written
+  // into the account's home as the account); reset one (back to Nginx's page).
+  rpc GetErrorPages(GetErrorPagesRequest) returns (ErrorPageList);
+  rpc SetErrorPage(SetErrorPageRequest) returns (ErrorPageList);
+  rpc ResetErrorPage(ResetErrorPageRequest) returns (ErrorPageList);
+  // Password-protected folders and their users. Passwords are only ever
+  // sent, never returned.
+  rpc ListProtectedFolders(ListProtectedFoldersRequest) returns (ProtectedFolderList);
+  rpc PutProtectedFolder(PutProtectedFolderRequest) returns (ProtectedFolderList);
+  rpc RemoveProtectedFolder(RemoveProtectedFolderRequest) returns (ProtectedFolderList);
+  rpc PutProtectedFolderUser(PutProtectedFolderUserRequest) returns (ProtectedFolderList);
+  rpc RemoveProtectedFolderUser(RemoveProtectedFolderUserRequest) returns (ProtectedFolderList);
+  // The site's blocked addresses and networks, replaced as a whole.
+  rpc GetIpBlocklist(GetIpBlocklistRequest) returns (IpBlocklist);
+  rpc SetIpBlocklist(SetIpBlocklistRequest) returns (IpBlocklist);
 }
 
 // Per-tenant resource limits, applied through systemd (cgroups v2).
@@ -501,6 +528,13 @@ message VirtualHost {
   // site's domain; empty when there is none (DNS hosting off, the site opted
   // out, or the name is inside another tenant's zone).
   string dns_zone = 15;
+  // Tier 1 web tools (engine 0.4.0): how many of each the site has, for list
+  // views (the lists themselves: ListRedirects, GetErrorPages,
+  // ListProtectedFolders, GetIpBlocklist).
+  uint32 redirect_count = 16;
+  uint32 error_page_count = 17;
+  uint32 protected_folder_count = 18;
+  uint32 ip_block_count = 19;
 }
 
 enum AppRuntime {
@@ -719,6 +753,9 @@ message HostInfo {
   string public_ipv6 = 46;
   // Login banning (the fail2ban jails install.sh writes). Engine 0.3.2.
   LoginBanning login_banning = 47;
+  // Limits of the web tools (redirects, error pages, protected folders, IP
+  // blocker). Engine 0.4.0.
+  WebToolLimits web_tool_limits = 48;
 }
 
 // Database engines OxPanel can manage. More will follow (PostgreSQL,
@@ -859,6 +896,15 @@ enum DriftKind {
   // from what the registrations render (or exists without a registration
   // that needs it).
   DRIFT_KIND_HOST_CERTIFICATE_CHALLENGE_DRIFT = 45;
+  // Tier 1 web tools (engine 0.4.0): a protected folder's password file is
+  // missing, differs from the record, or has the wrong mode or group.
+  DRIFT_KIND_WEB_AUTH_FILE_DRIFT = 46;
+  // A password file or directory under /etc/nginx/oxpanel-auth that no site
+  // or protected folder accounts for.
+  DRIFT_KIND_ORPHAN_WEB_AUTH_FILE = 47;
+  // A recorded custom error page whose file is not in the account's home
+  // (the account may have deleted it; Nginx then shows its own page).
+  DRIFT_KIND_ERROR_PAGE_MISSING = 48;
 }
 
 message Drift {
@@ -2780,4 +2826,185 @@ message LoginBanning {
   repeated string jails = 2;
   // In plain words: what was found, or why it is off.
   string detail = 3;
+}
+
+// --- Tier 1: web tools — redirects, custom error pages, password-protected
+// folders, IP blocker (engine 0.4.0) ---------------------------------------
+
+// Limits of the web tools (constants of the engine).
+message WebToolLimits {
+  uint32 max_redirects = 1;
+  uint32 max_protected_folders = 2;
+  uint32 max_folder_users = 3;
+  uint32 max_ip_block_entries = 4;
+  // Largest error page, in bytes.
+  uint32 max_error_page_bytes = 5;
+  // The status codes a custom error page can be set for.
+  repeated uint32 error_page_codes = 6;
+}
+
+enum RedirectKind {
+  REDIRECT_KIND_UNSPECIFIED = 0;
+  // Exactly the source path (with or without a trailing slash, as given).
+  REDIRECT_KIND_EXACT = 1;
+  // The source path and everything below it.
+  REDIRECT_KIND_PREFIX = 2;
+  // The whole site (no source). Exclusive: no other redirects and no
+  // protected folders on the site.
+  REDIRECT_KIND_SITE = 3;
+}
+
+message RedirectRule {
+  RedirectKind kind = 1;
+  // A URL path starting with "/" (segments of A-Z a-z 0-9 . _ ~ -); empty for
+  // SITE.
+  string source = 2;
+  // An absolute http(s) URL, or a path on the same site starting with "/".
+  string target = 3;
+  // 301, 302, 307 or 308; 0 = 301.
+  uint32 status = 4;
+  // PREFIX and SITE: append what follows the source to the target.
+  bool keep_path = 5;
+  // Append the request's query string.
+  bool keep_query = 6;
+  // Free text for the customer (at most 200 characters); never rendered.
+  string note = 7;
+}
+
+message ListRedirectsRequest {
+  string domain = 1;
+}
+
+message SetRedirectsRequest {
+  string domain = 1;
+  // The complete new list (empty: no redirects). Order is kept for display;
+  // Nginx decides precedence (exact before prefix, longest prefix first).
+  repeated RedirectRule rules = 2;
+}
+
+message RedirectList {
+  string domain = 1;
+  repeated RedirectRule rules = 2;
+  // "N of M": the site's limit.
+  uint32 max_rules = 3;
+  // Set by SetRedirects: whether anything changed.
+  bool changed = 4;
+}
+
+message ErrorPage {
+  uint32 code = 1;
+  // Path of the page in the account's home (read it with ReadFile).
+  string path = 2;
+  // Whether the file is there (the account may have deleted it).
+  bool present = 3;
+  uint64 size_bytes = 4;
+}
+
+message GetErrorPagesRequest {
+  string domain = 1;
+}
+
+message SetErrorPageRequest {
+  string domain = 1;
+  uint32 code = 2;
+  // UTF-8, at most max_error_page_bytes.
+  string html = 3;
+}
+
+message ResetErrorPageRequest {
+  string domain = 1;
+  uint32 code = 2;
+}
+
+message ErrorPageList {
+  string domain = 1;
+  // The codes that have a custom page, ascending.
+  repeated ErrorPage pages = 2;
+  // Every code a page can be set for.
+  repeated uint32 supported_codes = 3;
+  uint32 max_bytes = 4;
+  bool changed = 5;
+}
+
+message ProtectedFolderUser {
+  string name = 1;
+}
+
+message ProtectedFolder {
+  // A URL path ("/members"); "/" protects the whole site.
+  string path = 1;
+  // Shown by browsers in the password prompt.
+  string realm = 2;
+  bool enabled = 3;
+  repeated ProtectedFolderUser users = 4;
+}
+
+message ListProtectedFoldersRequest {
+  string domain = 1;
+}
+
+message PutProtectedFolderRequest {
+  string domain = 1;
+  string path = 2;
+  // Empty: "Restricted".
+  string realm = 3;
+  // A new folder starts enabled unless this is set; an existing one is
+  // switched by it.
+  bool disabled = 4;
+}
+
+message RemoveProtectedFolderRequest {
+  string domain = 1;
+  string path = 2;
+}
+
+message PutProtectedFolderUserRequest {
+  string domain = 1;
+  string path = 2;
+  // Added, or its password replaced.
+  string user = 3;
+  // 8 to 72 bytes. Never stored or logged; only its bcrypt hash is kept.
+  string password = 4;
+}
+
+message RemoveProtectedFolderUserRequest {
+  string domain = 1;
+  string path = 2;
+  string user = 3;
+}
+
+message ProtectedFolderList {
+  string domain = 1;
+  repeated ProtectedFolder folders = 2;
+  uint32 max_folders = 3;
+  uint32 max_users_per_folder = 4;
+  bool changed = 5;
+}
+
+message IpBlockEntry {
+  // An address ("192.0.2.7", "2001:db8::1") or a network in CIDR form
+  // ("192.0.2.0/24"); host bits must be zero.
+  string cidr = 1;
+  // Free text (at most 200 characters); never rendered.
+  string note = 2;
+}
+
+message GetIpBlocklistRequest {
+  string domain = 1;
+}
+
+message SetIpBlocklistRequest {
+  string domain = 1;
+  // The complete new list (empty: nothing blocked).
+  repeated IpBlockEntry entries = 2;
+  // Required for 0.0.0.0/0 or ::/0 (blocks every visitor of that family).
+  bool block_everyone = 3;
+}
+
+message IpBlocklist {
+  string domain = 1;
+  // As stored (normalised: "192.0.2.7/32" is shown as "192.0.2.7").
+  repeated IpBlockEntry entries = 2;
+  uint32 max_entries = 3;
+  bool changed = 4;
 }

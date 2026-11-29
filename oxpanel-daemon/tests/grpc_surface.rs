@@ -181,6 +181,19 @@ fn scope_table() -> BTreeMap<&'static str, Scope> {
         ("SetMailDefaults", Scope::Tenant),
         // A file of one of the account's backups, for a download (like ReadFile).
         ("ReadBackupMember", Scope::VHost),
+        // Tier 1 web tools (engine 0.4.0): reads need `read`, changes `vhost`.
+        ("ListRedirects", Scope::Read),
+        ("SetRedirects", Scope::VHost),
+        ("GetErrorPages", Scope::Read),
+        ("SetErrorPage", Scope::VHost),
+        ("ResetErrorPage", Scope::VHost),
+        ("ListProtectedFolders", Scope::Read),
+        ("PutProtectedFolder", Scope::VHost),
+        ("RemoveProtectedFolder", Scope::VHost),
+        ("PutProtectedFolderUser", Scope::VHost),
+        ("RemoveProtectedFolderUser", Scope::VHost),
+        ("GetIpBlocklist", Scope::Read),
+        ("SetIpBlocklist", Scope::VHost),
     ]
     .into_iter()
     .collect()

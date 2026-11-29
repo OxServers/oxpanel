@@ -128,6 +128,9 @@ pub struct ServerBlock<'a> {
     /// Limits that follow the site's PHP settings (`None`: Nginx's defaults,
     /// and nothing is rendered).
     pub php_tuning: Option<PhpTuning>,
+    /// The site's web tools (redirects, error pages, protected folders, IP
+    /// blocker); `None` when it uses none of them.
+    pub web: Option<&'a crate::webtools::render::SiteWeb>,
 }
 
 /// Nginx limits that must follow a site's PHP settings, or the settings
@@ -171,10 +174,16 @@ pub fn render_server_block(b: &ServerBlock<'_>) -> Result<String> {
         alias {}/;
         default_type text/plain;
         disable_symlinks on;
-    }}
+{}    }}
 ",
-        safe_path_str(b.acme_challenge_dir)?
+        safe_path_str(b.acme_challenge_dir)?,
+        b.web.map_or("", |w| w.acme_extra())
     );
+    // The IP blocker stays in force while the site is suspended.
+    let (geo, guard) = b
+        .web
+        .map(|w| (w.geo_block(), w.ip_guard()))
+        .unwrap_or_default();
     let tls = match &b.tls {
         None => None,
         Some(t) => Some(format!(
@@ -219,12 +228,12 @@ pub fn render_server_block(b: &ServerBlock<'_>) -> Result<String> {
     };
     let mut out = format!(
         "{HEADER}# tenant: {tenant}{label}
-server {{
+{geo}server {{
     listen 80;
     listen [::]:80;
     server_name {names};
 
-{http}}}
+{guard}{http}}}
 ",
         tenant = b.tenant,
     );
@@ -236,7 +245,7 @@ server {{
     listen [::]:443 ssl http2;
     server_name {names};
 
-{tls}{https}}}
+{guard}{tls}{https}}}
 "
         );
         out.push_str(&block);
@@ -269,15 +278,18 @@ fn render_site(b: &ServerBlock<'_>, logs: &str) -> Result<String> {
     if let Some(s) = tuning.send_timeout_secs {
         let _ = writeln!(timeouts, "        fastcgi_send_timeout {s}s;");
     }
-    let (index, tries, extra) = match (b.php_socket, b.app_socket) {
-        (None, None) => ("index.html index.htm", "$uri $uri/ =404", no_php.to_owned()),
-        (Some(sock), _) => (
-            "index.php index.html index.htm",
-            "$uri $uri/ /index.php$is_args$args",
+    let (index, tries, extra, php_len) = match (b.php_socket, b.app_socket) {
+        (None, None) => (
+            "index.html index.htm",
+            "$uri $uri/ =404",
+            no_php.to_owned(),
+            no_php.len(),
+        ),
+        (Some(sock), _) => {
             // `try_files` first: never hand FPM a script that does not exist
             // (the classic cgi.fix_pathinfo trap). $realpath_root, so FPM and
             // open_basedir see the same resolved path Nginx checked.
-            format!(
+            let block = format!(
                 "
     location ~ \\.php$ {{
         try_files $uri =404;
@@ -289,8 +301,15 @@ fn render_site(b: &ServerBlock<'_>, logs: &str) -> Result<String> {
     }}
 ",
                 safe_path_str(sock)?
-            ),
-        ),
+            );
+            let n = block.len();
+            (
+                "index.php index.html index.htm",
+                "$uri $uri/ /index.php$is_args$args",
+                block,
+                n,
+            )
+        }
         // Files that exist in the document root are served directly; every
         // other request (directories included) goes to the application.
         (None, Some(sock)) => (
@@ -312,8 +331,17 @@ fn render_site(b: &ServerBlock<'_>, logs: &str) -> Result<String> {
 ",
                 safe_path_str(sock)?
             ),
+            no_php.len(),
         ),
     };
+    if let Some(body) = b
+        .web
+        .and_then(crate::webtools::render::SiteWeb::site_redirect)
+    {
+        // A whole-site redirect: nothing of the tenant's is served.
+        return Ok(format!("{logs}{body}"));
+    }
+    let (server_level, tools) = web_parts(b, extra.get(..php_len).unwrap_or(no_php), tries)?;
     Ok(format!(
         "    root {root};
     index {index};
@@ -321,7 +349,7 @@ fn render_site(b: &ServerBlock<'_>, logs: &str) -> Result<String> {
 {logs}{body_size}    autoindex off;
     # Refuse to serve through symlinks whose target the tenant does not own.
     disable_symlinks if_not_owner;
-
+{server_level}
     # Never serve dot-files (.git, .env, .htaccess, ...).
     location ~ /\\. {{
         deny all;
@@ -331,7 +359,18 @@ fn render_site(b: &ServerBlock<'_>, logs: &str) -> Result<String> {
     location / {{
         try_files {tries};
     }}
-{extra}"
+{extra}{tools}"
+    ))
+}
+
+/// The web tools' server-level lines and locations (none without them).
+fn web_parts(b: &ServerBlock<'_>, php: &str, tries: &str) -> Result<(String, String)> {
+    let Some(w) = b.web else {
+        return Ok((String::new(), String::new()));
+    };
+    Ok((
+        w.server_level()?,
+        w.locations(crate::webtools::render::Handlers { php, tries })?,
     ))
 }
 
@@ -491,6 +530,7 @@ mod tests {
             acme_challenge_dir: Path::new("/var/lib/oxpanel-acme/challenges"),
             php_tuning: None,
             tls: None,
+            web: None,
         })?;
         assert!(s.starts_with(HEADER));
         assert!(s.contains("server_name example.com www.example.com example.net;\n"));
@@ -531,6 +571,7 @@ mod tests {
                 acme_challenge_dir: Path::new("/var/lib/oxpanel-acme/challenges"),
                 php_tuning: None,
                 tls: None,
+                web: None,
             });
             assert!(r.is_err(), "{bad}");
         }
@@ -673,6 +714,7 @@ mod tests {
             acme_challenge_dir: Path::new("/var/lib/oxpanel-acme/challenges"),
             php_tuning: None,
             tls: None,
+            web: None,
         })?;
         assert!(s.contains("server_name example.com www.example.com;"));
         assert!(s.contains("return 503;"));
@@ -698,6 +740,7 @@ mod tests {
             acme_challenge_dir: Path::new("/var/lib/oxpanel-acme/challenges"),
             php_tuning: None,
             tls: None,
+            web: None,
         })?;
         assert!(s.contains("index index.php index.html index.htm;"));
         assert!(s.contains("try_files $uri $uri/ /index.php$is_args$args;"));
@@ -724,6 +767,7 @@ mod tests {
             acme_challenge_dir: Path::new("/var/lib/oxpanel-acme/challenges"),
             php_tuning: None,
             tls: None,
+            web: None,
         });
         assert!(bad.is_err());
         Ok(())
@@ -745,6 +789,7 @@ mod tests {
             acme_challenge_dir: Path::new("/var/lib/oxpanel-acme/challenges"),
             php_tuning: None,
             tls: None,
+            web: None,
         })?;
         assert!(s.contains("location / {\n        try_files $uri @app;\n    }"));
         assert!(s.contains("proxy_pass http://unix:/run/oxpanel-app/example.com/app.sock:;"));
@@ -768,6 +813,7 @@ mod tests {
             acme_challenge_dir: Path::new("/var/lib/oxpanel-acme/challenges"),
             php_tuning: None,
             tls: None,
+            web: None,
         });
         assert!(bad.is_err());
         Ok(())
@@ -796,6 +842,7 @@ mod tests {
             acme_challenge_dir: Path::new("/var/lib/oxpanel-acme/challenges"),
             php_tuning: None,
             tls: Some(tls),
+            web: None,
         };
         for (php, app, marker) in [
             (
@@ -851,6 +898,7 @@ mod tests {
             acme_challenge_dir: Path::new("/var/lib/oxpanel-acme/challenges"),
             tls: None,
             php_tuning: tuning,
+            web: None,
         };
         let tuning = PhpTuning {
             client_max_body_mb: Some(65),

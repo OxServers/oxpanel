@@ -1068,6 +1068,7 @@ pub(crate) mod tests {
             auto_https: crate::records::AutoHttpsChoice::On,
             php_settings: crate::php_settings::PhpSettings::default(),
             dns: crate::records::DnsChoice::On,
+            web: crate::webtools::WebTools::default(),
         }
     }
 
