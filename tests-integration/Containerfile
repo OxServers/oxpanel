@@ -97,3 +97,10 @@ RUN dnf -y install epel-release \
 
 # The mail filter's own DNS resolver (Unbound) for the integration suite.
 RUN dnf -y install --setopt=install_weak_deps=False unbound && dnf clean all && rm -rf /var/cache/dnf
+
+# Database browser (the optional db-browser component): phpMyAdmin from EPEL.
+# Its requirements (php-fpm, php-mysqlnd, a web server) are already here.
+RUN dnf -y install epel-release \
+    && dnf -y install --setopt=install_weak_deps=False phpMyAdmin \
+    && dnf -y remove epel-release \
+    && dnf clean all && rm -rf /var/cache/dnf

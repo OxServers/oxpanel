@@ -59,6 +59,9 @@ Recommends:     publicsuffix-list
 Suggests:       postfix
 Suggests:       dovecot
 Suggests:       dovecot-pigeonhole
+# The database browser (off until OXPANEL_DB_BROWSER=true): phpMyAdmin from
+# EPEL, installed by install.sh --db-browser only (an operator's decision).
+Suggests:       phpMyAdmin
 Requires:       policycoreutils
 Requires:       policycoreutils-python-utils
 Requires:       libselinux-utils
@@ -89,6 +92,7 @@ install -D -m 0644 packaging/systemd/oxpanel-dns.service %{buildroot}%{_unitdir}
 install -D -m 0644 packaging/systemd/oxpanel-mail-policy.service %{buildroot}%{_unitdir}/oxpanel-mail-policy.service
 install -D -m 0644 packaging/systemd/oxpanel-webmail.service %{buildroot}%{_unitdir}/oxpanel-webmail.service
 install -D -m 0644 packaging/systemd/oxpanel-mail-resolver.service %{buildroot}%{_unitdir}/oxpanel-mail-resolver.service
+install -D -m 0644 packaging/systemd/oxpanel-db-browser.service %{buildroot}%{_unitdir}/oxpanel-db-browser.service
 install -D -m 0644 packaging/php.d/90-oxpanel-mail.ini %{buildroot}%{_sysconfdir}/php.d/90-oxpanel-mail.ini
 install -D -m 0644 packaging/sysusers.d/oxpanel.conf %{buildroot}%{_sysusersdir}/oxpanel.conf
 install -D -m 0644 packaging/tmpfiles.d/oxpanel.conf %{buildroot}%{_tmpfilesdir}/oxpanel.conf
@@ -122,6 +126,8 @@ if /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/restorecon -R /var/lib/o
 if /usr/sbin/selinuxenabled 2>/dev/null; then for d in /var/lib/oxpanel-dns /etc/named/oxpanel; do [ -d "$d" ] && /usr/sbin/restorecon -R "$d" || :; done; fi
 # Email directories likewise exist only once email was switched on.
 if /usr/sbin/selinuxenabled 2>/dev/null; then for d in /var/lib/oxpanel-mail /etc/oxpanel-webmail /var/lib/oxpanel-webmail; do [ -d "$d" ] && /usr/sbin/restorecon -R "$d" || :; done; fi
+# The database browser's directories likewise exist only once it was switched on.
+if /usr/sbin/selinuxenabled 2>/dev/null; then for d in /etc/oxpanel-db-browser /var/lib/oxpanel-db-browser; do [ -d "$d" ] && /usr/sbin/restorecon -R "$d" || :; done; fi
 
 %preun
 %systemd_preun oxpanel-daemon.service
@@ -129,6 +135,7 @@ if /usr/sbin/selinuxenabled 2>/dev/null; then for d in /var/lib/oxpanel-mail /et
 %systemd_preun oxpanel-mail-policy.service
 %systemd_preun oxpanel-webmail.service
 %systemd_preun oxpanel-mail-resolver.service
+%systemd_preun oxpanel-db-browser.service
 
 %postun
 %systemd_postun_with_restart oxpanel-daemon.service
@@ -148,6 +155,7 @@ if [ "$1" -eq 0 ] && /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/semodu
 %{_unitdir}/oxpanel-mail-policy.service
 %{_unitdir}/oxpanel-webmail.service
 %{_unitdir}/oxpanel-mail-resolver.service
+%{_unitdir}/oxpanel-db-browser.service
 # PHP's mail() through OxPanel's sendmail. The directory belongs to PHP.
 %config(noreplace) %{_sysconfdir}/php.d/90-oxpanel-mail.ini
 %{_sysusersdir}/oxpanel.conf

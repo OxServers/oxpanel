@@ -374,6 +374,27 @@ service OxPanelEngine {
   // The site's blocked addresses and networks, replaced as a whole.
   rpc GetIpBlocklist(GetIpBlocklistRequest) returns (IpBlocklist);
   rpc SetIpBlocklist(SetIpBlocklistRequest) returns (IpBlocklist);
+
+  // --- Tier 1: database browser (engine 0.4.0) -------------------------------
+  // phpMyAdmin for an account, signed in by the engine (HostInfo.db_browser
+  // says whether it is offered). Creates a temporary MariaDB account with
+  // exactly the account's databases (the account users' privileges, nothing
+  // global) and a single-use ticket; returns the sign-on URL and a token
+  // ONCE. The panel makes the customer's browser POST `token` (form field
+  // "token") to `url` before `claim_by`; the session ends at `expires_at`,
+  // on CloseDatabaseBrowserSessions, on suspension and on deletion.
+  // Needs `vhost` (the account's own data, like ReadFile). Refusals carry a
+  // code: db_browser_unavailable, database_server_unavailable, no_databases,
+  // account_suspended (FAILED_PRECONDITION), session_limit_reached
+  // (RESOURCE_EXHAUSTED).
+  rpc OpenDatabaseBrowser(OpenDatabaseBrowserRequest) returns (OpenDatabaseBrowserResponse);
+  // The live sessions of an account (empty `tenant`: of every account).
+  // Needs `read`.
+  rpc ListDatabaseBrowserSessions(ListDatabaseBrowserSessionsRequest) returns (ListDatabaseBrowserSessionsResponse);
+  // End the account's sessions (or one: `session_id`): the temporary
+  // accounts are dropped and their connections ended at once. Needs
+  // `vhost`. An unknown `session_id` is session_not_found (NOT_FOUND).
+  rpc CloseDatabaseBrowserSessions(CloseDatabaseBrowserSessionsRequest) returns (CloseDatabaseBrowserSessionsResponse);
 }
 
 // Per-tenant resource limits, applied through systemd (cgroups v2).
@@ -756,6 +777,9 @@ message HostInfo {
   // Limits of the web tools (redirects, error pages, protected folders, IP
   // blocker). Engine 0.4.0.
   WebToolLimits web_tool_limits = 48;
+  // The database browser (phpMyAdmin with single sign-on). Engine 0.4.0.
+  // 51..=52 are set aside for it.
+  DatabaseBrowserInfo db_browser = 50;
 }
 
 // Database engines OxPanel can manage. More will follow (PostgreSQL,
@@ -905,6 +929,20 @@ enum DriftKind {
   // A recorded custom error page whose file is not in the account's home
   // (the account may have deleted it; Nginx then shows its own page).
   DRIFT_KIND_ERROR_PAGE_MISSING = 48;
+  // Database browser (engine 0.4.0): one of its rendered files (its Nginx
+  // server, PHP-FPM configuration, phpMyAdmin's configuration, the sign-on
+  // script, the package's neutralised default-server file, its
+  // host-certificate registration) missing or different, its service not
+  // running, its files present while it is off, or it is configured but
+  // unavailable (the detail says why).
+  DRIFT_KIND_DB_BROWSER_CONFIG_DRIFT = 52;
+  // A database-browser session interrupted, expired but not ended, of an
+  // account that is gone or suspended, whose temporary database account is
+  // missing or holds more than its account's databases.
+  DRIFT_KIND_DB_BROWSER_SESSION_DRIFT = 53;
+  // A temporary database account of the browser (oxpanel_dbb_*) or a ticket
+  // that no session accounts for.
+  DRIFT_KIND_ORPHAN_DB_BROWSER_ACCOUNT = 54;
 }
 
 message Drift {
@@ -3007,4 +3045,77 @@ message IpBlocklist {
   repeated IpBlockEntry entries = 2;
   uint32 max_entries = 3;
   bool changed = 4;
+}
+
+// ---- Tier 1: database browser (engine 0.4.0) ----------------------------------
+
+message DatabaseBrowserInfo {
+  // OXPANEL_DB_BROWSER: the operator switched it on (install.sh --db-browser).
+  bool enabled = 1;
+  // OpenDatabaseBrowser can be called: on, installed, its name free, its
+  // certificate in place. Otherwise `reason` says why.
+  bool available = 2;
+  // The host name it is served as (its own origin).
+  string host_name = 3;
+  // Where the panel POSTs the token: https://<host_name>/oxpanel-signon.php
+  string url = 4;
+  string reason = 5;
+  // Its certificate (host certificate "db-browser") is in place.
+  bool certificate_ready = 6;
+  // How long a session lives, and how many an account may have at once.
+  uint32 session_minutes = 7;
+  uint32 max_sessions_per_account = 8;
+  // Largest import (MiB).
+  uint32 upload_max_mb = 9;
+}
+
+message DatabaseBrowserSession {
+  // 24 hex digits.
+  string id = 1;
+  string tenant = 2;
+  google.protobuf.Timestamp created_at = 3;
+  // The token must be used by then (120 s after creation).
+  google.protobuf.Timestamp claim_by = 4;
+  google.protobuf.Timestamp expires_at = 5;
+  // The token was used.
+  bool claimed = 6;
+  // The account's databases the session can reach.
+  repeated string databases = 7;
+}
+
+message OpenDatabaseBrowserRequest {
+  string tenant = 1;
+}
+
+message OpenDatabaseBrowserResponse {
+  // The sign-on URL: POST `token` there (form field "token").
+  string url = 1;
+  // 43 characters; returned only here, never again, never logged.
+  string token = 2;
+  DatabaseBrowserSession session = 3;
+  // Live sessions of the account including this one, and the most allowed.
+  uint32 sessions_open = 4;
+  uint32 sessions_max = 5;
+}
+
+message ListDatabaseBrowserSessionsRequest {
+  // Empty: every account's.
+  string tenant = 1;
+}
+
+message ListDatabaseBrowserSessionsResponse {
+  repeated DatabaseBrowserSession sessions = 1;
+  // The most sessions one account may have at once ("N of M").
+  uint32 sessions_max = 2;
+  uint32 session_minutes = 3;
+}
+
+message CloseDatabaseBrowserSessionsRequest {
+  string tenant = 1;
+  // Empty: every session of the account.
+  string session_id = 2;
+}
+
+message CloseDatabaseBrowserSessionsResponse {
+  uint32 closed = 1;
 }

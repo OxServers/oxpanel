@@ -194,6 +194,11 @@ fn scope_table() -> BTreeMap<&'static str, Scope> {
         ("RemoveProtectedFolderUser", Scope::VHost),
         ("GetIpBlocklist", Scope::Read),
         ("SetIpBlocklist", Scope::VHost),
+        // --- Tier 1: database browser (engine 0.4.0) ---
+        // Opening and closing reach the account's own data (like ReadFile).
+        ("OpenDatabaseBrowser", Scope::VHost),
+        ("ListDatabaseBrowserSessions", Scope::Read),
+        ("CloseDatabaseBrowserSessions", Scope::VHost),
     ]
     .into_iter()
     .collect()

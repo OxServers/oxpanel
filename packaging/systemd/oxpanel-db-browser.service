@@ -1,0 +1,69 @@
+# OxPanel's database browser: phpMyAdmin (the phpMyAdmin package from EPEL)
+# run by its own PHP-FPM master as its own account, with the configuration
+# oxpanel-daemon renders (/etc/oxpanel-db-browser, /etc/phpMyAdmin/config.inc.php).
+# Nginx serves it under its own host name over HTTPS. phpMyAdmin signs in only
+# through the engine's sign-on: a temporary MariaDB account per session.
+
+[Unit]
+Description=OxPanel database browser (phpMyAdmin)
+Documentation=https://github.com/OxServers/oxpanel
+After=network.target mariadb.service
+ConditionPathExists=/etc/oxpanel-db-browser/php-fpm.conf
+
+[Service]
+Type=notify
+User=oxpanel-dbbrowser
+Group=oxpanel-dbbrowser
+# The package's directories (/etc/phpMyAdmin, root:apache 0750, and the shipped
+# routes cache in /var/lib/phpMyAdmin/cache) belong to the group apache;
+# nothing else on an OxPanel host runs as apache (the shared PHP-FPM pool is
+# masked, httpd is not installed).
+SupplementaryGroups=apache
+ExecStart=/usr/sbin/php-fpm --nodaemonize --fpm-config /etc/oxpanel-db-browser/php-fpm.conf
+ExecReload=/bin/kill -USR2 $MAINPID
+Restart=on-failure
+RestartSec=2s
+RuntimeDirectory=oxpanel-db-browser
+RuntimeDirectoryMode=0711
+# Its PHP sessions and temporary files (the parent directory and the tickets
+# beside them are root's, made by oxpanel-daemon).
+StateDirectory=oxpanel-db-browser/php oxpanel-db-browser/php/sessions oxpanel-db-browser/php/temp
+StateDirectoryMode=0700
+# SELinux: the domain of tenant applications (see packaging/selinux/oxpanel.cil);
+# "-": ignored where SELinux is off.
+SELinuxContext=-system_u:system_r:oxpanel_app_t:s0
+UMask=0077
+
+# --- Isolation ---------------------------------------------------------------
+ProtectSystem=strict
+# Claiming a ticket removes it (the directory is root:oxpanel-dbbrowser 0730).
+ReadWritePaths=-/var/lib/oxpanel-db-browser/tickets
+# No account's home is even visible.
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+# MariaDB on its UNIX socket and Nginx on the FPM socket: path sockets work
+# across network namespaces. No network at all.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

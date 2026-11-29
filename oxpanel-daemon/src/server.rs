@@ -2,6 +2,7 @@
 
 use tonic::service::interceptor::InterceptedService;
 
+mod db_browser;
 mod essentials;
 mod mail;
 mod webtools;
@@ -246,6 +247,9 @@ fn drift_to(d: &Drift) -> pb::Drift {
         DriftKind::WebAuthFileDrift => pb::DriftKind::WebAuthFileDrift,
         DriftKind::OrphanWebAuthFile => pb::DriftKind::OrphanWebAuthFile,
         DriftKind::ErrorPageMissing => pb::DriftKind::ErrorPageMissing,
+        DriftKind::DbBrowserConfigDrift => pb::DriftKind::DbBrowserConfigDrift,
+        DriftKind::DbBrowserSessionDrift => pb::DriftKind::DbBrowserSessionDrift,
+        DriftKind::OrphanDbBrowserAccount => pb::DriftKind::OrphanDbBrowserAccount,
     };
     pb::Drift {
         kind: kind.into(),
@@ -319,6 +323,7 @@ fn fail(rpc: &'static str, peer: &str, err: Error) -> Status {
         | Error::TenantHasDnsZones(_)
         | Error::TenantHasMailDomains(_)
         | Error::Mail { .. }
+        | Error::DbBrowser { .. }
         | Error::NginxInvalid(_) => {
             warn!(rpc, peer, error = %err, "request refused");
             err.into()
@@ -892,6 +897,7 @@ impl OxPanelEngine for Engine {
                 detail: i.login_banning.detail,
             }),
             web_tool_limits: Some(webtools::limits()),
+            db_browser: Some(db_browser::info_to(i.db_browser)),
             ..pb::HostInfo::default()
         };
         self.essentials_info(&mut info, i.php_cli);
@@ -2416,6 +2422,28 @@ impl OxPanelEngine for Engine {
         req: Request<pb::SetIpBlocklistRequest>,
     ) -> Result<Response<pb::IpBlocklist>, Status> {
         self.set_ip_blocklist_rpc(req).await
+    }
+
+    // --- Tier 1: database browser (engine 0.4.0) ---
+    async fn open_database_browser(
+        &self,
+        req: Request<pb::OpenDatabaseBrowserRequest>,
+    ) -> Result<Response<pb::OpenDatabaseBrowserResponse>, Status> {
+        self.open_database_browser_rpc(req).await
+    }
+
+    async fn list_database_browser_sessions(
+        &self,
+        req: Request<pb::ListDatabaseBrowserSessionsRequest>,
+    ) -> Result<Response<pb::ListDatabaseBrowserSessionsResponse>, Status> {
+        self.list_database_browser_sessions_rpc(req).await
+    }
+
+    async fn close_database_browser_sessions(
+        &self,
+        req: Request<pb::CloseDatabaseBrowserSessionsRequest>,
+    ) -> Result<Response<pb::CloseDatabaseBrowserSessionsResponse>, Status> {
+        self.close_database_browser_sessions_rpc(req).await
     }
 }
 

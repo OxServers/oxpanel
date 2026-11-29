@@ -292,6 +292,7 @@ impl VHostService {
         // autoconfiguration names of another account's mail domains.
         for name in &ours {
             crate::mail::check_site_name(&self.ctx, name, tenant.as_str())?;
+            crate::db_browser::check_site_name(&self.ctx, name)?;
         }
         for other in self
             .ctx

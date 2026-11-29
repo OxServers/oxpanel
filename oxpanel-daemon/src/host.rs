@@ -73,6 +73,9 @@ pub enum DriftKind {
     WebAuthFileDrift,
     OrphanWebAuthFile,
     ErrorPageMissing,
+    DbBrowserConfigDrift,
+    DbBrowserSessionDrift,
+    OrphanDbBrowserAccount,
 }
 
 /// One difference between a record and the operating system.
@@ -151,6 +154,8 @@ pub struct HostInfo {
     pub public_ipv4: String,
     pub public_ipv6: String,
     pub login_banning: LoginBanning,
+    /// The database browser (see [`crate::db_browser`]).
+    pub db_browser: crate::db_browser::Info,
 }
 
 /// Login banning: fail2ban with the jails install.sh writes.
@@ -310,6 +315,7 @@ impl HostService {
             public_ipv4: cfg.public_addresses().0,
             public_ipv6: cfg.public_addresses().1,
             login_banning: login_banning(&self.ctx).await?,
+            db_browser: crate::db_browser::info(&self.ctx).await?,
         })
     }
 
@@ -373,6 +379,7 @@ impl HostService {
         // Tier 1 web tools: password files, custom error pages.
         crate::webtools::auth::drifts(&self.ctx, &vhosts, &mut out).await?;
         crate::webtools::error_pages::drifts(&self.ctx, &by_name, &vhosts, &mut out).await?;
+        out.extend(crate::db_browser::drifts(&self.ctx).await?);
         Ok(out)
     }
 

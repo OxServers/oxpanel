@@ -416,6 +416,8 @@ fn served_names(ctx: &Ctx) -> Result<BTreeSet<String>> {
         .flat_map(|v| v.all_names().map(str::to_owned).collect::<Vec<_>>())
         .collect();
     out.extend(crate::mail::certs::port80_names(ctx)?);
+    // The database browser's own server answers its name on port 80.
+    out.extend(crate::db_browser::served_name(ctx)?);
     Ok(out)
 }
 
@@ -545,6 +547,8 @@ async fn install(ctx: &Ctx, consumer: &HostCertConsumer, m: &Material) -> Result
     }
     activate(ctx, &previous).await?;
     info!(%consumer, issuer = %m.info.issuer, "host certificate installed");
+    // A consumer the engine serves itself follows at once.
+    crate::db_browser::certificate_installed(ctx, consumer).await;
     Ok(())
 }
 

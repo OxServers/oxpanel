@@ -40,6 +40,8 @@ case "$INSTALL" in
     check "the run reports success and that a reboot is needed for quotas" bash -c 'grep -q "^RESULT: ok changes=[1-9][0-9]* .*reboot_required=yes" install-1.log'
     check "every stage ran" bash -c 'for s in preflight nodejs engine selinux nginx mariadb php panel daemon dns panelweb firewall fail2ban quota verify; do grep -q "^\[$s\]" install-1.log || { echo "stage $s missing"; exit 1; }; done'
     check "the status file records the result" bash -c 'grep -qx "reboot_required=yes" /var/lib/oxpanel-installer/status && grep -qx "result=ok" /var/lib/oxpanel-installer/status'
+    # Tier 1 (engine 0.4.0): optional components stay off with --yes.
+    check "--yes does not install or switch on the database browser" bash -c '! rpm -q phpMyAdmin >/dev/null && ! grep -q "^OXPANEL_DB_BROWSER" /etc/oxpanel/daemon.env && grep -q "^\[db-browser\]" install-1.log'
     check "the log file exists, root-only" test "$(stat -c %a /var/log/oxpanel-install.log)" = 600
     # Idempotence: the second run changes nothing.
     bash release/install.sh --yes --quota --no-reboot --fail2ban --enable-epel > install-2.log 2>&1; rc=$?

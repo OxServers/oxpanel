@@ -358,6 +358,8 @@ async fn run(cli: Cli) -> Result<(), Fatal> {
     tokio::spawn(host_certificates_periodically(ctx.clone()));
 
     resume_jobs(&ctx, &engine).await;
+    // Database-browser sessions that are over end within a minute.
+    oxpanel_daemon::db_browser::spawn_sweeper(ctx.clone());
     // Scheduled backups: due ones (after downtime: once) now, then periodically.
     engine.schedules().spawn();
 
@@ -512,6 +514,10 @@ async fn converge_at_start(ctx: &Ctx) {
     // Email: interrupted work finished, every file re-rendered, the servers
     // started.
     oxpanel_daemon::mail::converge(ctx).await;
+    // The database browser: its files, registration and service; sessions
+    // interrupted or over ended. Before the host certificates, whose
+    // challenge file leaves the browser's name to the browser's server.
+    oxpanel_daemon::db_browser::converge(ctx).await;
     // Host certificates: the challenge file rendered for this version.
     oxpanel_daemon::host_certs::converge(ctx).await;
 }
@@ -559,6 +565,21 @@ fn make_system(config: &mut Config) -> Result<Arc<dyn System>, Fatal> {
             cert_dir: host.join("pki"),
             nginx_file: host.join("nginx-host-certificates.conf"),
         };
+        // The database browser is on, below the state directory, so its
+        // sessions can be opened against the emulated MariaDB.
+        let dbb = config.state_dir.join("dry-run-db-browser");
+        let b = &mut config.db_browser;
+        b.enabled = true;
+        if b.name.is_none() {
+            b.name = oxpanel_daemon::validate::Domain::parse("db.dry-run.example").ok();
+        }
+        b.etc_dir = dbb.join("etc");
+        b.data_dir = dbb.join("data");
+        b.run_dir = dbb.join("run");
+        b.nginx_file = dbb.join("nginx-db-browser.conf");
+        b.package_nginx_file = dbb.join("nginx-default.d-phpMyAdmin.conf");
+        b.pma_config = dbb.join("phpMyAdmin").join("config.inc.php");
+        b.pma_dir = dbb.join("phpMyAdmin-files");
         warn!("DRY RUN: no accounts, files under /etc or services will be touched");
         return Ok(Arc::new(fake));
     }

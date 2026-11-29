@@ -104,8 +104,13 @@ enum Cmd {
     /// and blocked addresses.
     #[command(subcommand)]
     Web(web::WebCmd),
+    /// The database browser (phpMyAdmin with single sign-on): status, and
+    /// an account's sessions.
+    #[command(subcommand)]
+    DbBrowser(db_browser::DbBrowserCmd),
 }
 
+mod db_browser;
 mod dns;
 mod mail;
 mod web;
@@ -591,6 +596,7 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Cmd::Dns(cmd) => dns::run_dns(&mut c, cmd).await?,
         Cmd::Mail(cmd) => mail::run_mail(&mut c, cmd).await?,
         Cmd::Web(cmd) => web::run_web(&mut c, cmd).await?,
+        Cmd::DbBrowser(cmd) => db_browser::run_db_browser(&mut c, cmd).await?,
     })
 }
 
@@ -1264,6 +1270,9 @@ fn print_host_extras(i: &pb::HostInfo) {
             w.max_error_page_bytes,
             codes.join(",")
         );
+    }
+    if let Some(b) = &i.db_browser {
+        db_browser::print_info(b);
     }
 }
 

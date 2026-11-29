@@ -147,6 +147,8 @@ check "the upgrade created the email accounts" bash -c 'getent passwd oxpanel-ma
 [ "$OLD_MAIL" = 1 ] || check "the upgrade did not touch Postfix or Dovecot (no OxPanel configuration while email is off)" bash -c '! grep -qs "Managed by oxpanel-daemon" /etc/postfix/main.cf /etc/dovecot/dovecot.conf && test ! -e /var/lib/oxpanel-mail'
 [ "$OLD_MAIL" = 1 ] || check "the upgrade installed no mail package (email stays off until install.sh --mail)" diff <(mail_pkgs) mail-pkgs.before
 check "the upgrade opened nothing in the firewall" diff <(fw_mail) fw.before
+# Tier 1 (engine 0.4.0): the database browser is never installed by an upgrade.
+check "the upgrade did not install or switch on the database browser" bash -c '! rpm -q phpMyAdmin >/dev/null && ! grep -q "^OXPANEL_DB_BROWSER" /etc/oxpanel/daemon.env && ! systemctl -q is-active oxpanel-db-browser && oxpanel-ctl db-browser status | grep -q "^db_browser=false "'
 [ "$OLD_MAIL" = 1 ] || check "no mail port listens (25, 465, 587, 993, 995)" bash -c '! ss -Hltn | grep -E ":(25|465|587|993|995) "'
 [ "$OLD_MAIL" = 1 ] || check "no mail jail for login banning" test ! -e /etc/fail2ban/jail.d/50-oxpanel-mail.local
 check "PHP sends through OxPanel's sendmail, which hands non-account mail to Postfix unchanged" bash -c 'php -i 2>/dev/null | grep -q "^sendmail_path => /usr/sbin/oxpanel-daemon sendmail -t -i"'
