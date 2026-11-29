@@ -186,6 +186,10 @@ pub fn excluded_dirs(home: &str, scan: &[u8]) -> Vec<String> {
 struct RecordsMember<'a> {
     tenant: &'a TenantRecord,
     vhosts: &'a [VHostRecord],
+    /// The account's app installations (engine 0.4.0; informational, like
+    /// the site records: their files and databases are in the backup).
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    apps: &'a [crate::apps::store::InstallationRecord],
 }
 
 /// `<backup_dir>/<tenant>`
@@ -775,8 +779,13 @@ impl BackupService {
     ) -> Result<()> {
         fsutil::ensure_dir(&tenant_dir(&self.ctx.config.backup_dir, name), DIR_MODE)?;
         fsutil::ensure_dir(dir, DIR_MODE)?;
-        let mut bytes = serde_json::to_vec_pretty(&RecordsMember { tenant, vhosts })
-            .map_err(|e| Error::Internal(format!("serialise records member: {e}")))?;
+        let apps = crate::apps::records_of(&self.ctx, &tenant.username)?;
+        let mut bytes = serde_json::to_vec_pretty(&RecordsMember {
+            tenant,
+            vhosts,
+            apps: &apps,
+        })
+        .map_err(|e| Error::Internal(format!("serialise records member: {e}")))?;
         bytes.push(b'\n');
         fsutil::write_atomic(&dir.join(RECORDS_MEMBER), &bytes, FILE_MODE)?;
         for member in objects {

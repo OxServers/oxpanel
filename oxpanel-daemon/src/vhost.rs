@@ -387,6 +387,10 @@ impl VHostService {
     pub async fn remove(&self, domain: &str) -> Result<bool> {
         let domain = Domain::parse(domain)?;
         let _guard = self.ctx.lock.lock().await;
+        // An application being installed into the site: wait for it.
+        if let Some(rec) = self.ctx.store.load_vhost(&domain)? {
+            crate::apps::refuse_while_running(&self.ctx, &rec.tenant, Some(domain.as_str()))?;
+        }
         self.remove_locked(&domain).await
     }
 
@@ -439,6 +443,9 @@ impl VHostService {
         }
         // Whatever the record says: a unit for this name must not outlive the site.
         app::remove_app(&self.ctx, &domain).await?;
+        // Its app installations' records go; their files and databases stay
+        // the account's (see crate::apps::site_removed).
+        crate::apps::site_removed(&self.ctx, &domain)?;
         // The record goes last. Until then a repeated request finds it and
         // finishes whatever an interrupted attempt left behind; deleting it
         // first would strand a running PHP pool or application with nothing

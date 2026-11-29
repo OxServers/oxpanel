@@ -24,6 +24,11 @@ pub enum Error {
     #[error("{}: {detail}", code.as_str())]
     Mail { code: MailCode, detail: String },
 
+    /// An apps-installer request that cannot be done; the message starts
+    /// with the code (see [`AppCode`]), which clients rely on.
+    #[error("{}: {detail}", code.as_str())]
+    App { code: AppCode, detail: String },
+
     /// A request field failed validation. Safe to return verbatim.
     #[error("invalid {field}: {reason}")]
     InvalidInput { field: &'static str, reason: String },
@@ -365,6 +370,7 @@ impl Error {
                 | Self::TenantHasDnsZones(_)
                 | Self::Mail { .. }
                 | Self::TenantHasMailDomains(_)
+                | Self::App { .. }
         )
     }
 }
@@ -435,6 +441,7 @@ impl From<Error> for Status {
             | Error::TaskLimitReached { .. }
             | Error::BackupNoSpace { .. } => Status::resource_exhausted(message),
             Error::Mail { code, .. } => code.status(message),
+            Error::App { code, .. } => code.status(message),
             Error::Unauthorised => Status::permission_denied(message),
             Error::FileRefused { fault, .. } => file_status(fault, message),
             Error::CommandTimeout { .. } => Status::deadline_exceeded(message),
@@ -525,6 +532,127 @@ impl Error {
     }
 }
 
+// --- Tier 1: one-click apps (engine 0.4.0) ---
+
+/// Why an apps-installer request is refused. The string is the message's
+/// prefix (`code: detail`); panels tell refusals apart by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppCode {
+    /// php-cli, curl, MariaDB, the download account or its directories are missing.
+    Unavailable,
+    /// No such application in the catalogue.
+    AppNotFound,
+    InstallationNotFound,
+    JobNotFound,
+    /// The site is not the account's PHP site (PHP off, or an application site).
+    SiteNotPhp,
+    /// The folder is not empty.
+    TargetNotEmpty,
+    /// The folder, or a folder on the way, is a symbolic link.
+    TargetSymlink,
+    /// The folder is a file.
+    TargetNotDirectory,
+    /// The folder's parent does not exist.
+    TargetMissing,
+    /// Another installation is at, above or below the folder.
+    TargetInUse,
+    InstallationLimitReached,
+    /// No database or database user can be added to the account.
+    DatabaseLimitReached,
+    /// Another app job of the account is running.
+    JobRunning,
+    /// Too many app jobs on the host.
+    TooManyJobs,
+    /// The account is suspended: its applications cannot be changed.
+    AccountSuspended,
+    /// The installation is being installed or removed.
+    InstallationBusy,
+    /// The administrator named in the record no longer exists.
+    AdminUserNotFound,
+    /// The application's own script failed (detail says how).
+    ScriptFailed,
+}
+
+impl AppCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unavailable => "app_unavailable",
+            Self::AppNotFound => "app_not_found",
+            Self::InstallationNotFound => "installation_not_found",
+            Self::JobNotFound => "app_job_not_found",
+            Self::SiteNotPhp => "site_not_php",
+            Self::TargetNotEmpty => "target_not_empty",
+            Self::TargetSymlink => "target_symlink",
+            Self::TargetNotDirectory => "target_not_directory",
+            Self::TargetMissing => "target_missing",
+            Self::TargetInUse => "target_in_use",
+            Self::InstallationLimitReached => "installation_limit_reached",
+            Self::DatabaseLimitReached => "database_limit_reached",
+            Self::JobRunning => "app_job_running",
+            Self::TooManyJobs => "too_many_app_jobs",
+            Self::AccountSuspended => "account_suspended",
+            Self::InstallationBusy => "installation_busy",
+            Self::AdminUserNotFound => "admin_user_not_found",
+            Self::ScriptFailed => "app_script_failed",
+        }
+    }
+
+    /// Every code, for tests and the contract.
+    pub const ALL: [Self; 18] = [
+        Self::Unavailable,
+        Self::AppNotFound,
+        Self::InstallationNotFound,
+        Self::JobNotFound,
+        Self::SiteNotPhp,
+        Self::TargetNotEmpty,
+        Self::TargetSymlink,
+        Self::TargetNotDirectory,
+        Self::TargetMissing,
+        Self::TargetInUse,
+        Self::InstallationLimitReached,
+        Self::DatabaseLimitReached,
+        Self::JobRunning,
+        Self::TooManyJobs,
+        Self::AccountSuspended,
+        Self::InstallationBusy,
+        Self::AdminUserNotFound,
+        Self::ScriptFailed,
+    ];
+
+    pub fn status(self, message: String) -> Status {
+        match self {
+            Self::AppNotFound | Self::InstallationNotFound | Self::JobNotFound => {
+                Status::not_found(message)
+            }
+            Self::TargetInUse => Status::already_exists(message),
+            Self::InstallationLimitReached | Self::DatabaseLimitReached | Self::TooManyJobs => {
+                Status::resource_exhausted(message)
+            }
+            Self::Unavailable
+            | Self::SiteNotPhp
+            | Self::TargetNotEmpty
+            | Self::TargetSymlink
+            | Self::TargetNotDirectory
+            | Self::TargetMissing
+            | Self::JobRunning
+            | Self::AccountSuspended
+            | Self::InstallationBusy
+            | Self::AdminUserNotFound
+            | Self::ScriptFailed => Status::failed_precondition(message),
+        }
+    }
+}
+
+impl Error {
+    /// An apps-installer refusal with its stable code.
+    pub fn app(code: AppCode, detail: impl Into<String>) -> Self {
+        Self::App {
+            code,
+            detail: detail.into(),
+        }
+    }
+}
+
 /// The status of a file-manager refusal.
 fn file_status(fault: crate::files_worker::Fault, message: String) -> Status {
     use crate::files_worker::Fault;
@@ -567,6 +695,33 @@ mod tests {
         assert_eq!(s.code(), Code::Internal);
         assert!(!s.message().contains("secret"));
         assert!(!s.message().contains("disk"));
+    }
+
+    #[test]
+    fn app_codes_are_prefixes_and_map_to_their_status() {
+        use std::collections::BTreeSet;
+        let expected = |c: AppCode| match c {
+            AppCode::AppNotFound | AppCode::InstallationNotFound | AppCode::JobNotFound => {
+                Code::NotFound
+            }
+            AppCode::TargetInUse => Code::AlreadyExists,
+            AppCode::InstallationLimitReached
+            | AppCode::DatabaseLimitReached
+            | AppCode::TooManyJobs => Code::ResourceExhausted,
+            _ => Code::FailedPrecondition,
+        };
+        let mut seen = BTreeSet::new();
+        for code in AppCode::ALL {
+            assert!(seen.insert(code.as_str()), "duplicate {}", code.as_str());
+            let s: Status = Error::app(code, "detail").into();
+            assert_eq!(s.code(), expected(code), "{}", code.as_str());
+            assert_eq!(s.message(), format!("{}: detail", code.as_str()));
+        }
+        // The same string as email's, as the brief asks.
+        assert_eq!(
+            AppCode::AccountSuspended.as_str(),
+            MailCode::AccountSuspended.as_str()
+        );
     }
 
     #[test]

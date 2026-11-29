@@ -134,6 +134,8 @@ pub struct Config {
     pub public_ipv6: Option<std::net::Ipv6Addr>,
     /// fail2ban's jail directory, where install.sh writes OxPanel's jails.
     pub fail2ban_jail_dir: PathBuf,
+    /// One-click apps (`OXPANEL_APPS_*`), see [`crate::apps`].
+    pub apps: crate::apps::catalogue::AppsConfig,
 }
 
 /// Settings of scheduled tasks, per-site PHP settings and scheduled backups.
@@ -333,6 +335,7 @@ impl Default for Config {
             public_ipv4: None,
             public_ipv6: None,
             fail2ban_jail_dir: PathBuf::from("/etc/fail2ban/jail.d"),
+            apps: crate::apps::catalogue::AppsConfig::default(),
         }
     }
 }
@@ -437,6 +440,7 @@ impl Config {
         c.essentials.read_env(&get)?;
         c.dns = crate::dns::DnsConfig::from_lookup(&get)?;
         c.mail = crate::mail::MailConfig::from_lookup(&get)?;
+        c.apps = crate::apps::catalogue::AppsConfig::from_lookup(&get)?;
         c.public_from_lookup(&get)?;
         c.validate()?;
         Ok(c)
@@ -1029,6 +1033,7 @@ pub(crate) fn sandbox_feature_paths(cfg: &mut Config, dir: &Path) {
         nginx_file: dir.join("nginx-host-certificates.conf"),
     };
     cfg.fail2ban_jail_dir = dir.join("fail2ban-jail.d");
+    cfg.apps.dir = dir.join("apps");
     for d in [dir.join("sshd_config.d"), dir.join("run")] {
         std::fs::create_dir_all(&d).unwrap_or_else(|e| panic!("{}: {e}", d.display()));
     }

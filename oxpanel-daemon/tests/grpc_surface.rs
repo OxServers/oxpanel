@@ -181,6 +181,16 @@ fn scope_table() -> BTreeMap<&'static str, Scope> {
         ("SetMailDefaults", Scope::Tenant),
         // A file of one of the account's backups, for a download (like ReadFile).
         ("ReadBackupMember", Scope::VHost),
+        // --- Tier 1: one-click apps (engine 0.4.0) ---
+        ("ListAppCatalog", Scope::Read),
+        ("InstallApp", Scope::VHost),
+        // vhost: the answer may carry the administrator password (once).
+        ("GetAppJob", Scope::VHost),
+        ("ListAppJobs", Scope::Read),
+        ("ListAppInstallations", Scope::Read),
+        ("RemoveAppInstallation", Scope::VHost),
+        ("ResetAppAdminPassword", Scope::VHost),
+        ("SetAppAutoUpdates", Scope::VHost),
     ]
     .into_iter()
     .collect()

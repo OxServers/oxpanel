@@ -19,6 +19,7 @@ use crate::error::Result;
 
 pub mod command;
 pub mod fake;
+pub mod fake_apps;
 mod fake_dns;
 mod fake_mariadb;
 pub mod fake_tls;

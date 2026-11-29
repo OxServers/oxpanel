@@ -2,6 +2,7 @@
 
 use tonic::service::interceptor::InterceptedService;
 
+mod apps;
 mod essentials;
 mod mail;
 
@@ -59,6 +60,7 @@ pub struct Engine {
     ctx: Ctx,
     dns: crate::dns::DnsService,
     mail: crate::mail::MailService,
+    apps: crate::apps::AppService,
 }
 
 /// Interceptor type used by [`Engine::into_service`].
@@ -84,6 +86,7 @@ impl Engine {
             ),
             dns: crate::dns::DnsService::new(ctx.clone()),
             mail: crate::mail::MailService::new(ctx.clone()),
+            apps: crate::apps::AppService::new(ctx.clone()),
             host: HostService::new(ctx.clone()),
             ctx,
         }
@@ -110,6 +113,12 @@ impl Engine {
     /// sweeps stale uploads through it).
     pub fn files(&self) -> &FileService {
         &self.files
+    }
+
+    /// The apps installer behind this engine (the daemon rolls back the
+    /// jobs a restart interrupted through it).
+    pub fn apps(&self) -> &crate::apps::AppService {
+        &self.apps
     }
 
     /// The tonic service, wrapped so every request must carry a verified peer.
@@ -240,6 +249,8 @@ fn drift_to(d: &Drift) -> pb::Drift {
         DriftKind::HostCertificateKeyExposed => pb::DriftKind::HostCertificateKeyExposed,
         DriftKind::OrphanHostCertificateFile => pb::DriftKind::OrphanHostCertificateFile,
         DriftKind::HostCertificateChallengeDrift => pb::DriftKind::HostCertificateChallengeDrift,
+        DriftKind::AppInstallationDrift => pb::DriftKind::AppInstallationDrift,
+        DriftKind::AppCacheDrift => pb::DriftKind::AppCacheDrift,
     };
     pb::Drift {
         kind: kind.into(),
@@ -298,6 +309,7 @@ fn fail(rpc: &'static str, peer: &str, err: Error) -> Status {
         | Error::FileRefused { .. }
         | Error::TenantSuspended(_)
         | Error::FileJobRunning { .. }
+        | Error::App { .. }
         | Error::TooManyFileJobs
         | Error::UploadNotFound(_)
         | Error::TooManyUploads(_)
@@ -881,6 +893,10 @@ impl OxPanelEngine for Engine {
                 jails: i.login_banning.jails,
                 detail: i.login_banning.detail,
             }),
+            apps_available: i.apps_unavailable.is_none(),
+            apps_detail: i
+                .apps_unavailable
+                .unwrap_or_else(|| "applications can be installed".to_owned()),
             ..pb::HostInfo::default()
         };
         self.essentials_info(&mut info, i.php_cli);
@@ -2319,6 +2335,64 @@ impl OxPanelEngine for Engine {
             size_bytes: chunk.size,
             eof: chunk.eof,
         }))
+    }
+
+    // --- Tier 1: one-click apps (engine 0.4.0) ---
+
+    async fn list_app_catalog(
+        &self,
+        req: Request<pb::ListAppCatalogRequest>,
+    ) -> Result<Response<pb::ListAppCatalogResponse>, Status> {
+        self.list_app_catalog_rpc(req).await
+    }
+
+    async fn install_app(
+        &self,
+        req: Request<pb::InstallAppRequest>,
+    ) -> Result<Response<pb::AppJob>, Status> {
+        self.install_app_rpc(req).await
+    }
+
+    async fn get_app_job(
+        &self,
+        req: Request<pb::GetAppJobRequest>,
+    ) -> Result<Response<pb::AppJob>, Status> {
+        self.get_app_job_rpc(req).await
+    }
+
+    async fn list_app_jobs(
+        &self,
+        req: Request<pb::ListAppJobsRequest>,
+    ) -> Result<Response<pb::ListAppJobsResponse>, Status> {
+        self.list_app_jobs_rpc(req).await
+    }
+
+    async fn list_app_installations(
+        &self,
+        req: Request<pb::ListAppInstallationsRequest>,
+    ) -> Result<Response<pb::ListAppInstallationsResponse>, Status> {
+        self.list_app_installations_rpc(req).await
+    }
+
+    async fn remove_app_installation(
+        &self,
+        req: Request<pb::RemoveAppInstallationRequest>,
+    ) -> Result<Response<pb::RemoveAppInstallationResponse>, Status> {
+        self.remove_app_installation_rpc(req).await
+    }
+
+    async fn reset_app_admin_password(
+        &self,
+        req: Request<pb::ResetAppAdminPasswordRequest>,
+    ) -> Result<Response<pb::ResetAppAdminPasswordResponse>, Status> {
+        self.reset_app_admin_password_rpc(req).await
+    }
+
+    async fn set_app_auto_updates(
+        &self,
+        req: Request<pb::SetAppAutoUpdatesRequest>,
+    ) -> Result<Response<pb::AppInstallation>, Status> {
+        self.set_app_auto_updates_rpc(req).await
     }
 }
 

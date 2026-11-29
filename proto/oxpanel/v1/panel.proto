@@ -347,6 +347,33 @@ service OxPanelEngine {
   // matches its record is FAILED_PRECONDITION. Needs `vhost` (it is the
   // account's data, like ReadFile).
   rpc ReadBackupMember(ReadBackupMemberRequest) returns (ReadBackupMemberResponse);
+
+  // --- Tier 1: one-click apps (engine 0.4.0) ----------------------------------
+  // Applications the engine can install into an account's PHP site
+  // (WordPress today). See docs/superpowers/specs/2026-11-29-tier1-apps-design.md.
+  // Refusals carry a stable code as the message prefix ("code: detail").
+  // The catalogue and whether installing is possible on this host. `read`.
+  rpc ListAppCatalog(ListAppCatalogRequest) returns (ListAppCatalogResponse);
+  // Start installing an application into a folder of a PHP site of the
+  // account: an existing EMPTY folder below the document root, or a new one.
+  // Refused before anything is created when it cannot succeed. Returns the
+  // job (waited for up to 2 s). `vhost`.
+  rpc InstallApp(InstallAppRequest) returns (AppJob);
+  // One app job of the account. The first call after the job SUCCEEDED
+  // carries the administrator password (once). `vhost`.
+  rpc GetAppJob(GetAppJobRequest) returns (AppJob);
+  // The account's app jobs, newest last; never a password. `read`.
+  rpc ListAppJobs(ListAppJobsRequest) returns (ListAppJobsResponse);
+  // The account's installations (and, on request, WordPress folders the
+  // engine did not install, marked managed=false). `read`.
+  rpc ListAppInstallations(ListAppInstallationsRequest) returns (ListAppInstallationsResponse);
+  // Remove an installation the engine made: its files (as the account), its
+  // database into the database trash, its database user. `vhost`.
+  rpc RemoveAppInstallation(RemoveAppInstallationRequest) returns (RemoveAppInstallationResponse);
+  // A new administrator password, set as the account and returned once. `vhost`.
+  rpc ResetAppAdminPassword(ResetAppAdminPasswordRequest) returns (ResetAppAdminPasswordResponse);
+  // Automatic updates of the application (core, plugins, themes). `vhost`.
+  rpc SetAppAutoUpdates(SetAppAutoUpdatesRequest) returns (AppInstallation);
 }
 
 // Per-tenant resource limits, applied through systemd (cgroups v2).
@@ -719,6 +746,12 @@ message HostInfo {
   string public_ipv6 = 46;
   // Login banning (the fail2ban jails install.sh writes). Engine 0.3.2.
   LoginBanning login_banning = 47;
+  // --- Tier 1: one-click apps (engine 0.4.0) ---
+  // Applications can be installed (php-cli, curl, MariaDB, the oxpanel-apps
+  // account and its directories are in place); otherwise apps_detail says
+  // what is missing.
+  bool apps_available = 53;
+  string apps_detail = 54;
 }
 
 // Database engines OxPanel can manage. More will follow (PostgreSQL,
@@ -859,6 +892,14 @@ enum DriftKind {
   // from what the registrations render (or exists without a registration
   // that needs it).
   DRIFT_KIND_HOST_CERTIFICATE_CHALLENGE_DRIFT = 45;
+  // --- Tier 1: one-click apps (engine 0.4.0) ---
+  // An installation whose record is in an interrupted state, or whose site,
+  // folder, database or database user is gone.
+  DRIFT_KIND_APP_INSTALLATION_DRIFT = 56;
+  // The apps cache (/var/lib/oxpanel-apps) has a wrong owner or mode, holds
+  // a verified archive that is not a root-owned regular file, or a download
+  // or secret file left behind.
+  DRIFT_KIND_APP_CACHE_DRIFT = 57;
 }
 
 message Drift {
@@ -2780,4 +2821,188 @@ message LoginBanning {
   repeated string jails = 2;
   // In plain words: what was found, or why it is off.
   string detail = 3;
+}
+
+// --- Tier 1: one-click apps (engine 0.4.0) ---------------------------------
+
+message AppCatalogEntry {
+  // The key requests use, e.g. "wordpress".
+  string app = 1;
+  string name = 2;
+  string description = 3;
+  // Oldest PHP the application runs on, e.g. "7.4".
+  string min_php = 4;
+  // Each installation gets its own database and database user.
+  bool needs_database = 5;
+  // Where the release comes from, e.g. "https://wordpress.org/latest.tar.gz"
+  // (operator-configurable; never set by a request).
+  string source = 6;
+}
+
+message ListAppCatalogRequest {}
+
+message ListAppCatalogResponse {
+  repeated AppCatalogEntry apps = 1;
+  // Installing is possible on this host; otherwise `detail` says why not.
+  bool available = 2;
+  string detail = 3;
+}
+
+message InstallAppRequest {
+  string tenant = 1;
+  // A catalogue key ("wordpress").
+  string app = 2;
+  // A PHP site of the account (not an application site).
+  string domain = 3;
+  // Folder below the site's document root, "/"-separated, components of
+  // [A-Za-z0-9._-] not starting with ".", at most 8 deep; "" = the document
+  // root itself. It must be empty, or not exist yet (its parent must).
+  string path = 4;
+  // 1-200 characters, no control characters.
+  string site_title = 5;
+  // The administrator's login: [A-Za-z0-9._-], 1-60.
+  string admin_user = 6;
+  string admin_email = 7;
+  // e.g. "en_US" (default when empty), "de_DE", "pt_BR". Only en_US ships
+  // with the release; WordPress fetches other language packs itself.
+  string locale = 8;
+  // Automatic updates of all core releases, plugins and themes (false:
+  // WordPress's own default, minor and security releases only).
+  bool auto_updates = 9;
+}
+
+enum AppJobState {
+  APP_JOB_STATE_UNSPECIFIED = 0;
+  // Includes the clean-up after a failure (step "cleanup").
+  APP_JOB_STATE_RUNNING = 1;
+  APP_JOB_STATE_SUCCEEDED = 2;
+  APP_JOB_STATE_FAILED = 3;
+}
+
+enum AdminPasswordState {
+  ADMIN_PASSWORD_STATE_UNSPECIFIED = 0;
+  // The job has not succeeded (yet).
+  ADMIN_PASSWORD_STATE_PENDING = 1;
+  // This response carries it; no later one will.
+  ADMIN_PASSWORD_STATE_INCLUDED = 2;
+  // An earlier response carried it.
+  ADMIN_PASSWORD_STATE_ALREADY_RETURNED = 3;
+  // The engine restarted before it was collected: use ResetAppAdminPassword.
+  ADMIN_PASSWORD_STATE_NOT_AVAILABLE = 4;
+}
+
+message AppJob {
+  // "ajob" followed by digits.
+  string id = 1;
+  string tenant = 2;
+  string app = 3;
+  string domain = 4;
+  string path = 5;
+  AppJobState state = 6;
+  // download, database, unpack, install, finish, cleanup, done.
+  string step = 7;
+  // 0-100.
+  uint32 percent = 8;
+  // FAILED: a stable code (see the panel contract), e.g. "download_failed",
+  // "checksum_mismatch", "quota_insufficient", "interrupted".
+  string code = 9;
+  // One line about the outcome; empty while RUNNING.
+  string message = 10;
+  // The installation this job made (SUCCEEDED).
+  string installation_id = 11;
+  string admin_user = 12;
+  // Set exactly once (admin_password_state INCLUDED). Never logged.
+  string admin_password = 13;
+  AdminPasswordState admin_password_state = 14;
+  string url = 15;
+  string admin_url = 16;
+  string version = 17;
+  google.protobuf.Timestamp started_at = 18;
+  // Unset while RUNNING.
+  google.protobuf.Timestamp finished_at = 19;
+}
+
+message GetAppJobRequest {
+  string tenant = 1;
+  string job_id = 2;
+}
+
+message ListAppJobsRequest {
+  string tenant = 1;
+}
+
+message ListAppJobsResponse {
+  repeated AppJob jobs = 1;
+}
+
+enum AppInstallationState {
+  APP_INSTALLATION_STATE_UNSPECIFIED = 0;
+  APP_INSTALLATION_STATE_INSTALLING = 1;
+  APP_INSTALLATION_STATE_READY = 2;
+  APP_INSTALLATION_STATE_REMOVING = 3;
+  // Found in a document root, not installed by the engine: read-only.
+  APP_INSTALLATION_STATE_FOUND = 4;
+}
+
+message AppInstallation {
+  // "inst" followed by digits; empty for found ones.
+  string id = 1;
+  string tenant = 2;
+  string app = 3;
+  string domain = 4;
+  string path = 5;
+  string url = 6;
+  // Read from the installation's files; empty if unreadable.
+  string version = 7;
+  string database = 8;
+  string database_user = 9;
+  string admin_user = 10;
+  bool auto_updates = 11;
+  // Installed (and removable) by the engine.
+  bool managed = 12;
+  AppInstallationState state = 13;
+  google.protobuf.Timestamp installed_at = 14;
+  string locale = 15;
+}
+
+message ListAppInstallationsRequest {
+  string tenant = 1;
+  // Also list WordPress folders the engine did not install.
+  bool include_found = 2;
+}
+
+message ListAppInstallationsResponse {
+  repeated AppInstallation installations = 1;
+  // Managed installations of the account, and the most it may have.
+  uint32 count = 2;
+  uint32 max = 3;
+}
+
+message RemoveAppInstallationRequest {
+  string tenant = 1;
+  string installation_id = 2;
+}
+
+message RemoveAppInstallationResponse {
+  // false: there was no such installation (repeat after success).
+  bool removed = 1;
+  // The database's entry in the account's database trash, if it went there.
+  string database_trash_id = 2;
+}
+
+message ResetAppAdminPasswordRequest {
+  string tenant = 1;
+  string installation_id = 2;
+}
+
+message ResetAppAdminPasswordResponse {
+  string admin_user = 1;
+  // Returned only here, once. Never logged.
+  string admin_password = 2;
+}
+
+message SetAppAutoUpdatesRequest {
+  string tenant = 1;
+  string installation_id = 2;
+  bool enabled = 3;
 }

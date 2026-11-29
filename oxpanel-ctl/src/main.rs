@@ -100,8 +100,12 @@ enum Cmd {
     /// the queue.
     #[command(subcommand)]
     Mail(mail::MailCmd),
+    /// One-click applications (WordPress) in accounts' PHP sites.
+    #[command(subcommand)]
+    Apps(apps::AppsCmd),
 }
 
+mod apps;
 mod dns;
 mod mail;
 
@@ -585,6 +589,7 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Cmd::BackupSchedule(cmd) => essentials::run_schedule(&mut c, cmd).await?,
         Cmd::Dns(cmd) => dns::run_dns(&mut c, cmd).await?,
         Cmd::Mail(cmd) => mail::run_mail(&mut c, cmd).await?,
+        Cmd::Apps(cmd) => apps::run_apps(&mut c, cmd).await?,
     })
 }
 
@@ -1246,6 +1251,7 @@ fn print_host_extras(i: &pb::HostInfo) {
         say!("login_banning_detail={}", b.detail);
     }
     say!("host_certificates={}", i.host_certificates.len());
+    apps::print_host_apps(i);
 }
 
 /// One host certificate, as `key=value` lines.

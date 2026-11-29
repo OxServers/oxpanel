@@ -65,6 +65,8 @@ struct Inner {
     journal: BTreeMap<String, String>,
     /// The DNS server (see `fake_dns`).
     dns: super::fake_dns::FakeDns,
+    /// The apps installer's units (see `fake_apps`).
+    apps: super::fake_apps::FakeApps,
 }
 
 /// Failures the tests switch on (a struct of its own: clippy allows at most
@@ -441,6 +443,21 @@ impl FakeSystem {
         }
     }
 
+    /// A failure of the apps installer's units (see `fake_apps`).
+    pub fn set_apps_fault(&self, fault: super::fake_apps::AppsFault) {
+        if let Ok(mut i) = self.inner.lock() {
+            i.apps.fault = fault;
+        }
+    }
+
+    /// Every installer script php-cli was given.
+    pub fn apps_scripts(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .map(|i| i.apps.scripts.clone())
+            .unwrap_or_default()
+    }
+
     /// Forget recorded commands (tests call this after harness setup).
     pub fn clear_calls(&self) {
         if let Ok(mut i) = self.inner.lock() {
@@ -645,6 +662,7 @@ fn fake_feature_command(i: &mut Inner, spec: &CommandSpec) -> Option<CommandOutp
     super::fake_dns::command(&mut i.dns, spec)
         .or_else(|| fake_ssh_and_accounts(i, spec))
         .or_else(|| fake_tls_quota_and_db(i, spec))
+        .or_else(|| super::fake_apps::command(&mut i.apps, &mut i.journal, spec))
         .or_else(|| fake_files(i, spec))
         .or_else(|| emulate_job(i, spec))
 }

@@ -175,30 +175,52 @@ pub fn extract(
     notes: &mut Notes,
 ) -> Res<JobSummary> {
     let (fd, st) = open_regular(home, archive)?;
-    let file = std::fs::File::from(fd);
+    extract_open(
+        std::fs::File::from(fd),
+        &st,
+        archive.as_str(),
+        *home.limits(),
+        || home.dir(destination),
+        overwrite,
+        notes,
+    )
+}
+
+/// Extract an archive that is already open (`st` its `fstat`, `shown_name`
+/// how messages name it) into the directory `destination` opens, with the
+/// same rules and limits as [`extract`]. The application installer uses it
+/// for a release outside the home (read-only, world-readable).
+pub fn extract_open(
+    file: std::fs::File,
+    st: &FileStat,
+    shown_name: &str,
+    limits: crate::files_worker::Limits,
+    destination: impl FnOnce() -> Res<OwnedFd>,
+    overwrite: bool,
+    notes: &mut Notes,
+) -> Res<JobSummary> {
     let archive_size = u64::try_from(st.st_size).unwrap_or(0);
     let mut head = vec![0u8; 512];
     let n = file
         .read_at(&mut head, 0)
-        .map_err(|e| io_fault(&e, archive.as_str()))?;
+        .map_err(|e| io_fault(&e, shown_name))?;
     head.truncate(n);
     let format = sniff(&head).ok_or_else(|| {
         Refusal::new(
             Fault::Invalid,
             format!(
                 "'{}' is not a zip, tar or tar.gz archive",
-                shown(archive.as_str())
+                shown(shown_name)
             ),
         )
     })?;
-    let limits = *home.limits();
     let cap = limits.job_max_bytes.min(
         archive_size
             .saturating_mul(limits.extract_max_ratio)
             .max(RATIO_FLOOR),
     );
     let mut x = Extractor {
-        dest: home.dir(destination)?,
+        dest: destination()?,
         overwrite,
         budget: Budget::new(cap),
         max_entries: limits.extract_max_entries,

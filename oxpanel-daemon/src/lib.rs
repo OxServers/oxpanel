@@ -14,6 +14,7 @@
 //! - [`tenant`], [`vhost`] — the provisioning workflows.
 //! - [`php`]      — per-tenant PHP-FPM instances.
 //! - [`app`]      — Node.js and Python applications behind virtual hosts.
+//! - [`apps`]     — one-click applications (WordPress) installed into sites.
 //! - [`tls`]      — certificates of virtual hosts; [`acme`] obtains them from a
 //!   certificate authority through a separate, unprivileged client;
 //!   [`auto_https`] does so for every site by itself.
@@ -52,6 +53,7 @@
 
 pub mod acme;
 pub mod app;
+pub mod apps;
 pub mod auth;
 pub mod auto_https;
 pub mod backup;
