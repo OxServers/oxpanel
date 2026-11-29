@@ -80,9 +80,14 @@ PHP
   for q in "GRANT ALL ON victim1_db.* TO '$acc'@'localhost'" "GRANT ALL ON *.* TO '$acc'@'localhost'" "CREATE USER 'evil'@'localhost' IDENTIFIED BY 'Evil-pass-1'" \
            "SET PASSWORD FOR '$vacc'@'localhost' = PASSWORD('Evil-pass-1')" "ALTER USER 'root'@'localhost' IDENTIFIED BY 'Evil-pass-1'" "DROP USER '$vacc'@'localhost'" \
            "SELECT 1 INTO OUTFILE '/tmp/dbb-attack.txt'" "LOAD DATA INFILE '/etc/passwd' INTO TABLE x" "LOAD DATA LOCAL INFILE '/etc/passwd' INTO TABLE x" \
-           "CREATE DATABASE victim1_evil" "INSTALL SONAME 'x'" "SET GLOBAL general_log_file='/tmp/x'" "KILL USER '$vacc'@'localhost'"; do
+           "CREATE DATABASE victim1_evil" "INSTALL SONAME 'x'" "SET GLOBAL general_log_file='/tmp/x'"; do
     check_not "refused: $q" sqlf "$q"
   done
+  # KILL USER naming another account is not an error in MariaDB without the
+  # CONNECTION ADMIN privilege: it answers OK and kills nothing (only the
+  # caller's own threads are eligible). The victim's session working below
+  # is what matters.
+  sqlf "KILL USER '$vacc'@'localhost'" >/dev/null 2>&1 || true
   check_not "LOAD_FILE reads nothing" bash -c 'python3 "$0" sql "$1" "$2/dbb-attack.jar" attack3_db "SELECT LOAD_FILE('"'"'/etc/passwd'"'"') AS f" | grep -q "root:x"' "$DBB_CLIENT" "$base" "$FT"
   check "no file was written by MariaDB" test ! -e /tmp/dbb-attack.txt
   check "the victim's session still works" bash -c 'python3 "$0" sql "$1" "$2/dbb-victim.jar" victim1_db "SELECT s FROM secrets" | grep -q VICTIM-SECRET-DB' "$DBB_CLIENT" "$base" "$FT"
