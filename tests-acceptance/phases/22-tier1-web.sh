@@ -15,6 +15,7 @@ code() { local host="$1"; shift; curl -s -m 20 -o /dev/null -w '%{http_code}' -H
 loc() { local host="$1"; shift; curl -s -m 20 -o /dev/null -w '%{redirect_url}' -H "Host: $host" "$@"; }
 body() { local host="$1"; shift; curl -s -m 20 -H "Host: $host" "$@"; }
 code_is() { local want="$1"; shift; [ "$(code "$@")" = "$want" ]; }
+export -f code loc body code_is
 
 oxpanel-ctl tenant delete "$T" --cascade --confirm "$T" --wait >/dev/null 2>&1 || true
 check "create $T" ctl_ok '^created=true' oxpanel-ctl tenant create "$T"
