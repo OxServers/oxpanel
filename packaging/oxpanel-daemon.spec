@@ -92,7 +92,6 @@ install -D -m 0644 packaging/systemd/oxpanel-dns.service %{buildroot}%{_unitdir}
 install -D -m 0644 packaging/systemd/oxpanel-mail-policy.service %{buildroot}%{_unitdir}/oxpanel-mail-policy.service
 install -D -m 0644 packaging/systemd/oxpanel-webmail.service %{buildroot}%{_unitdir}/oxpanel-webmail.service
 install -D -m 0644 packaging/systemd/oxpanel-mail-resolver.service %{buildroot}%{_unitdir}/oxpanel-mail-resolver.service
-%{_unitdir}/oxpanel-db-browser.service
 install -D -m 0644 packaging/systemd/oxpanel-db-browser.service %{buildroot}%{_unitdir}/oxpanel-db-browser.service
 install -D -m 0644 packaging/php.d/90-oxpanel-mail.ini %{buildroot}%{_sysconfdir}/php.d/90-oxpanel-mail.ini
 install -D -m 0644 packaging/sysusers.d/oxpanel.conf %{buildroot}%{_sysusersdir}/oxpanel.conf
@@ -156,6 +155,7 @@ if [ "$1" -eq 0 ] && /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/semodu
 %{_unitdir}/oxpanel-mail-policy.service
 %{_unitdir}/oxpanel-webmail.service
 %{_unitdir}/oxpanel-mail-resolver.service
+%{_unitdir}/oxpanel-db-browser.service
 # PHP's mail() through OxPanel's sendmail. The directory belongs to PHP.
 %config(noreplace) %{_sysconfdir}/php.d/90-oxpanel-mail.ini
 %{_sysusersdir}/oxpanel.conf
