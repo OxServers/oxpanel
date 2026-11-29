@@ -38,7 +38,7 @@ use_source() {
   systemctl restart oxpanel-daemon
 }
 use_source "file://$SRC/wordpress-fixture.tar.gz"
-install() { # tenant domain path title  → the ctl output
+app_install() { # tenant domain path title  → the ctl output
   oxpanel-ctl apps install --tenant "$1" --domain "$2" --path "$3" --title "$4" \
     --admin-user siteadmin --admin-email "owner@$2" 2>&1 || true
 }
@@ -59,7 +59,7 @@ oxpanel-ctl vhost set wpacc-static.test --tenant wpacc --root static >/dev/null
 as_user wpacc mkdir -p /home/wpacc/public_html/blog
 
 # --- install into an existing empty folder ----------------------------------
-out="$(install wpacc wpacc.test blog "Acceptance blog")"
+out="$(app_install wpacc wpacc.test blog "Acceptance blog")"
 echo "$out" | sed 's/^admin_password=.*/admin_password=<hidden>/'
 PW="$(field admin_password "$out")"; JOB="$(field job "$out")"; INST="$(field installation "$out")"
 check "the installation succeeded" grep -q ' state=succeeded step=done percent=100 code=-' <<<"$out"
@@ -89,10 +89,10 @@ check "automatic updates off: removed" bash -c 'oxpanel-ctl apps auto-updates --
 
 # --- refusals ---------------------------------------------------------------
 as_user wpacc sh -c 'mkdir -p /home/wpacc/public_html/full && echo x > /home/wpacc/public_html/full/x.html && ln -s /home/wpacc/public_html/full /home/wpacc/public_html/link'
-check "a folder that is not empty is refused (target_not_empty)" grep -q target_not_empty <<<"$(install wpacc wpacc.test full t)"
-check "a symlinked folder is refused (target_symlink)" grep -q target_symlink <<<"$(install wpacc wpacc.test link t)"
-check "a folder below a symlink is refused (target_symlink)" grep -q target_symlink <<<"$(install wpacc wpacc.test link/sub t)"
-check "a site without PHP is refused (site_not_php)" grep -q site_not_php <<<"$(install wpacc wpacc-static.test x t)"
+check "a folder that is not empty is refused (target_not_empty)" grep -q target_not_empty <<<"$(app_install wpacc wpacc.test full t)"
+check "a symlinked folder is refused (target_symlink)" grep -q target_symlink <<<"$(app_install wpacc wpacc.test link t)"
+check "a folder below a symlink is refused (target_symlink)" grep -q target_symlink <<<"$(app_install wpacc wpacc.test link/sub t)"
+check "a site without PHP is refused (site_not_php)" grep -q site_not_php <<<"$(app_install wpacc wpacc-static.test x t)"
 check "the refusals left nothing" bash -c '! oxpanel-ctl db list --tenant wpacc | grep -q wpacc_wp2 && test "$(oxpanel-ctl apps list --tenant wpacc | head -1)" = "installations=1 max=10" && test ! -e /home/wpacc/public_html/link/wp-config.php'
 
 # --- removal ------------------------------------------------------------------
@@ -102,7 +102,7 @@ check "the database is in the trash, the user dropped" bash -c 'oxpanel-ctl db t
 check "the site answers 404 there now" test "$(http_code wpacc.test /blog/wp-login.php)" = 404
 
 # --- the document root of another account, in a suspended state -------------
-out="$(install wpaccb wpaccb.test "" "Root site")"
+out="$(app_install wpaccb wpaccb.test "" "Root site")"
 check "an installation into the document root itself" grep -q ' state=succeeded ' <<<"$out"
 eventually "served at the root" 30 0.5 http_body_is wpaccb.test / "FIXTURE-WP Root site http://wpaccb.test"
 oxpanel-ctl tenant suspend wpaccb >/dev/null
@@ -116,11 +116,11 @@ if grep -q ' disk_quota=true ' <(oxpanel-ctl host info); then
   oxpanel-ctl vhost set wpq.test --tenant wpq --php >/dev/null
   # Fill the inode quota, then free five: too few for the release.
   as_user wpq sh -c 'mkdir -p /home/wpq/fill; i=0; while touch /home/wpq/fill/f$i 2>/dev/null; do i=$((i+1)); [ $i -gt 100 ] && break; done; for j in 0 1 2 3 4; do rm -f /home/wpq/fill/f$j; done'
-  out="$(install wpq wpq.test blog t)"
+  out="$(app_install wpq wpq.test blog t)"
   check "the job fails on the account's quota (quota_insufficient)" grep -q 'state=failed .*code=quota_insufficient' <<<"$out"
   check "and leaves nothing: no folder, database, user or record" bash -c 'test ! -e /home/wpq/public_html/blog && ! oxpanel-ctl db list --tenant wpq | grep -q wpq_wp && ! oxpanel-ctl db user-list --tenant wpq | grep -q wpq_wp && test "$(oxpanel-ctl apps list --tenant wpq | head -1)" = "installations=0 max=10"'
   as_user wpq rm -rf /home/wpq/fill
-  out="$(install wpq wpq.test blog t)"
+  out="$(app_install wpq wpq.test blog t)"
   check "with room again it installs" grep -q ' state=succeeded ' <<<"$out"
 else
   info "SKIP quota exhaustion: the home file system has no user quotas here (run phase 15)"
@@ -132,7 +132,7 @@ check "no apps drift" bash -c '! oxpanel-ctl host reconcile | grep -q APP_'
 if curl -sSf -o /dev/null --max-time 20 https://wordpress.org/latest.tar.gz.sha1; then
   use_source ""
   check "the source is wordpress.org again" ctl_ok 'source=https://wordpress.org/latest.tar.gz$' oxpanel-ctl apps catalog
-  out="$(install wpacc wpacc.test real "Real WordPress")"
+  out="$(app_install wpacc wpacc.test real "Real WordPress")"
   echo "$out" | sed 's/^admin_password=.*/admin_password=<hidden>/'
   check "real WordPress downloaded, verified and installed" grep -q ' state=succeeded ' <<<"$out"
   check "its version is read from its files" grep -qE '^installation=[^ ]+ version=[0-9]+\.[0-9]' <<<"$out"
