@@ -108,15 +108,13 @@ enum Cmd {
     /// an account's sessions.
     #[command(subcommand)]
     DbBrowser(db_browser::DbBrowserCmd),
-}
-
-mod db_browser;
     /// One-click applications (WordPress) in accounts' PHP sites.
     #[command(subcommand)]
     Apps(apps::AppsCmd),
 }
 
 mod apps;
+mod db_browser;
 mod dns;
 mod mail;
 mod web;

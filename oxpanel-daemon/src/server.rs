@@ -2,8 +2,8 @@
 
 use tonic::service::interceptor::InterceptedService;
 
-mod db_browser;
 mod apps;
+mod db_browser;
 mod essentials;
 mod mail;
 mod webtools;

@@ -1,5 +1,5 @@
 Name:           oxpanel-daemon
-Version:        0.3.2
+Version:        0.4.0
 Release:        1%{?dist}
 Summary:        OxPanel engine: tenants, Nginx sites, apps and databases over a local gRPC API
 License:        Apache-2.0
@@ -181,6 +181,18 @@ if [ "$1" -eq 0 ] && /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/semodu
 %{_datadir}/oxpanel/fail2ban/filter.d/oxpanel-webmail.conf
 
 %changelog
+* Mon Nov 30 2026 OxPanel contributors - 0.4.0-1
+- Web tools per site: redirects, custom error pages, password-protected
+  folders and an IP blocker, all rendered into the site's Nginx server block
+  and checked with nginx -t before a reload.
+- Database browser (optional, install.sh --db-browser): phpMyAdmin from EPEL
+  in its own service and account, opened from the panel with a single-use
+  sign-on that sees only the account's databases through a temporary
+  database account.
+- One-click apps, WordPress first: downloaded in a transient unit by its own
+  account, checksum verified, unpacked and installed as the customer's
+  account; installations listed, removed, administrator password reset,
+  automatic updates switched.
 * Sun Nov 15 2026 OxPanel contributors - 0.3.1-1
 - Email limits: the host's default sending limits are low (30 recipients an
   hour per account, 20 per mailbox) and set with SetMailDefaults or
