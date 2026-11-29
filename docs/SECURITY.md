@@ -319,7 +319,7 @@ acceptance phase 22, phase 80 section 17):
   files and the application are only reached after the check; the URL is
   normalised (percent-escapes, dot segments, merged slashes) before a location
   is chosen.
-- **Reading the hashes.** `root:nginx 0640` in `root:nginx 2750`
+- **Reading the hashes.** `root:nginx 0640` in `root:nginx 0750`
   directories, `httpd_config_t`; no account is in group `nginx`. The records
   are root-only; a backup's `records.json` has the hashes blanked.
 - **Getting round the IP blocker.** The check runs in the server rewrite

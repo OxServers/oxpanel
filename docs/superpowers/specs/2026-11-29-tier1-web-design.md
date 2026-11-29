@@ -138,10 +138,12 @@ password file is unreadable for every account (below), so offline cracking
 needs root or the web server's own account first.
 
 **Files.** `/etc/nginx/oxpanel-auth/<domain>/<16 hex of sha256(path)>.htpasswd`,
-mode 0640, group `nginx`; the directories `root:nginx 02750` (set-gid: every
-file created in them — including `write_atomic`'s temporary file — is in the
-web server's group from the start, so there is never a moment where the file
-exists but Nginx cannot read it). Not in `oxpanel.d` (that directory is
+mode 0640, group `nginx`; the directories `root:nginx 0750`. A file is
+written to a temporary file that gets its mode and group *before* the rename,
+so there is never a moment where the file exists but Nginx cannot read it.
+*(Found while building: the first version used set-gid directories; the
+daemon's unit has `RestrictSUIDSGID=yes`, which refuses that `chmod` —
+the integration container caught it.)* Not in `oxpanel.d` (that directory is
 included as `*.conf`). Accounts' code (PHP-FPM, applications, SFTP, scheduled
 tasks run as the account) is not in group `nginx` and cannot read them; on
 SELinux hosts the files are `httpd_config_t`, which the account domains

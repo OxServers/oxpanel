@@ -978,7 +978,7 @@ needs to confirm a site is live, poll it.
 | `/var/lib/oxpanel/dns-zones/<zone>.json` | `root 0600` | DNS zone record: tenant, serial, the tenant's records, DNSSEC on/off |
 | `/etc/named/oxpanel/` | `root:named 0750`, files `0640` | OxPanel's BIND configuration (`named.conf`, `zones.conf`, `rndc.conf`) and keys (`rndc.key`, `transfer.key` — secrets) |
 | `/var/lib/oxpanel-dns/{zones,keys,data}` | `root:named 0750`; keys `named 0700` | zone files (and the server's signed copies), DNSSEC keys (private halves `named 0600`), the server's working directory; SELinux `named_cache_t` |
-| `/etc/nginx/oxpanel-auth/<domain>/<hash>.htpasswd` | directories `root:nginx 2750`, files `root:nginx 0640` | password files of a site's protected folders (`user:$2y$…` bcrypt hashes; engine 0.4.0) |
+| `/etc/nginx/oxpanel-auth/<domain>/<hash>.htpasswd` | directories `root:nginx 0750`, files `root:nginx 0640` | password files of a site's protected folders (`user:$2y$…` bcrypt hashes; engine 0.4.0) |
 | `/home/<username>/.oxpanel/error-pages/<domain>/<code>.html` | `<t>:<t>` + ACL `user:nginx:r-x` (+ default) on the site's directory | a site's custom error pages, written as the account; SELinux equivalence to `/usr/share/nginx/html` per site |
 
 Records are the source of truth for *what OxPanel owns*. Back up

@@ -76,6 +76,15 @@ pub async fn write(
             relabel(ctx, &d).await?;
         }
     }
+    // Whatever the account put in the page's place (a link, a hard link,
+    // a directory) goes first, as the account; then a fresh file.
+    remove_as_account(
+        ctx,
+        tenant,
+        &tenant.home.join(rel_file(domain, code)),
+        "-rf",
+    )
+    .await?;
     files
         .write(&tenant.username, &rel_file(domain, code), html, true)
         .await?;
@@ -175,7 +184,12 @@ pub async fn remove_file(
 /// arranged them so that it cannot remove them itself (a directory without
 /// write permission), they stay as its own business — a failure here must
 /// never make a page impossible to reset or a site impossible to remove.
-async fn remove_as_account(ctx: &Ctx, tenant: &TenantRecord, path: &Path, flags: &str) -> Result<()> {
+async fn remove_as_account(
+    ctx: &Ctx,
+    tenant: &TenantRecord,
+    path: &Path,
+    flags: &str,
+) -> Result<()> {
     let out = ctx
         .sys
         .run(

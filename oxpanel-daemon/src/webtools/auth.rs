@@ -2,11 +2,12 @@
 //!
 //! `<nginx dir>/oxpanel-auth/<domain>/<16 hex of sha256(path)>.htpasswd`,
 //! next to `oxpanel.d` (never inside it: that directory is included as
-//! `*.conf`). Files are 0640 and the directories `02750`, group the web
-//! server's: set-gid, so every file created in them — `write_atomic`'s
-//! temporary file included — belongs to that group from the start and Nginx
-//! can read it at every moment. No account is in that group, so no account's
-//! code can read a hash.
+//! `*.conf`). Files are 0640 and the directories 0750, group the web
+//! server's. A file is written to a temporary file that is given to that
+//! group *before* it is renamed into place, so Nginx (which reads the file on
+//! every request) can read it at every moment. (Not a set-gid directory: the
+//! daemon's unit has `RestrictSUIDSGID=yes`.) No account is in that group, so
+//! no account's code can read a hash.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -25,10 +26,7 @@ use crate::validate::Domain;
 use super::types::{is_bcrypt_hash, FolderUserName, WebPath};
 
 pub const FILE_MODE: u32 = 0o640;
-/// With a group (the web server's): set-gid.
-pub const DIR_MODE: u32 = 0o2750;
-/// Without one (dry run, tests as a user without that group).
-const DIR_MODE_NO_GROUP: u32 = 0o750;
+pub const DIR_MODE: u32 = 0o750;
 const SUFFIX: &str = ".htpasswd";
 
 /// `<parent of nginx_conf_dir>/oxpanel-auth` (`/etc/nginx/oxpanel-auth`).
@@ -78,18 +76,68 @@ pub fn wanted(cfg: &Config, rec: &VHostRecord) -> Result<Vec<(PathBuf, String)>>
     Ok(out)
 }
 
-/// The web server's group id, if the host has it.
+/// The web server's group id, if the host has it and this process may give
+/// files to it (the dry run runs unprivileged: its files stay its own).
 async fn web_gid(ctx: &Ctx) -> Result<Option<u32>> {
+    if !nix::unistd::geteuid().is_root() {
+        return Ok(None);
+    }
     ctx.sys.group_by_name(&ctx.config.web_user).await
 }
 
 fn ensure_dir(dir: &Path, gid: Option<u32>) -> Result<()> {
-    fsutil::ensure_dir(dir, DIR_MODE_NO_GROUP)?;
+    fsutil::ensure_dir(dir, DIR_MODE)?;
     if let Some(gid) = gid {
         fsutil::set_owner(dir, nix::unistd::geteuid().as_raw(), gid)?;
-        fsutil::ensure_dir(dir, DIR_MODE)?;
     }
     Ok(())
+}
+
+/// Replace `path` atomically with `contents`, mode 0640, in group `gid`:
+/// the temporary file gets mode and group before it is renamed, so the file
+/// in place is readable by the web server at every moment. Never through a
+/// symlink. Returns whether anything changed.
+fn write_file(path: &Path, contents: &[u8], gid: Option<u32>) -> Result<bool> {
+    use std::io::Write as _;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    if let Ok(md) = std::fs::symlink_metadata(path) {
+        if md.file_type().is_symlink() || !md.is_file() {
+            return Err(Error::Internal(format!(
+                "{} is not a regular file; refusing to replace it",
+                path.display()
+            )));
+        }
+        let same_group = gid.is_none_or(|g| md.gid() == g);
+        if same_group
+            && md.mode() & 0o7777 == FILE_MODE
+            && fsutil::read_optional(path)?.as_deref() == Some(contents)
+        {
+            return Ok(false);
+        }
+    }
+    let dir = path
+        .parent()
+        .ok_or_else(|| Error::Internal(format!("{} has no parent", path.display())))?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".oxpanel-")
+        .suffix(".tmp")
+        .tempfile_in(dir)
+        .map_err(|e| Error::io("mktemp", dir, e))?;
+    if let Some(g) = gid {
+        std::os::unix::fs::fchown(tmp.as_file(), None, Some(g))
+            .map_err(|e| Error::io("fchown", tmp.path(), e))?;
+    }
+    tmp.as_file()
+        .set_permissions(std::fs::Permissions::from_mode(FILE_MODE))
+        .map_err(|e| Error::io("fchmod", tmp.path(), e))?;
+    tmp.write_all(contents)
+        .map_err(|e| Error::io("write", tmp.path(), e))?;
+    tmp.as_file()
+        .sync_all()
+        .map_err(|e| Error::io("fsync", tmp.path(), e))?;
+    tmp.persist(path)
+        .map_err(|e| Error::io("rename", path, e.error))?;
+    Ok(true)
 }
 
 /// Write every file `rec` needs. Returns whether anything changed.
@@ -104,13 +152,7 @@ pub async fn write_files(ctx: &Ctx, rec: &VHostRecord) -> Result<bool> {
     ensure_dir(&site_dir(&ctx.config, &domain), gid)?;
     let mut changed = false;
     for (path, text) in wanted {
-        changed |= fsutil::write_atomic(&path, text.as_bytes(), FILE_MODE)?;
-        if let Some(gid) = gid {
-            if fsutil::owner_of(&path)?.is_some_and(|(_, g)| g != gid) {
-                fsutil::set_owner(&path, nix::unistd::geteuid().as_raw(), gid)?;
-                changed = true;
-            }
-        }
+        changed |= write_file(&path, text.as_bytes(), gid)?;
     }
     Ok(changed)
 }

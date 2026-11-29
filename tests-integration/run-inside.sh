@@ -2927,6 +2927,7 @@ WT=wt.oxtest
 wt_code() { curl -s -o /dev/null -w '%{http_code}' -H "Host: $WT" "$@"; }
 wt_loc() { curl -s -o /dev/null -w '%{redirect_url}' -H "Host: $WT" "$@"; }
 wt_eventually() { local want="$1" i; shift; for i in $(seq 1 50); do [ "$(wt_code "$@")" = "$want" ] && return 0; sleep 0.1; done; wt_code "$@"; return 1; }
+export -f wt_code wt_loc; export WT
 oxpanel-ctl tenant create webt >/dev/null
 oxpanel-ctl tenant create webu >/dev/null
 wt_php=
@@ -2937,6 +2938,7 @@ if [ -n "$wt_php" ]; then as_user webt sh -c "echo '<?php echo \"php-\".PHP_VERS
 
 echo "-- redirects"
 check "redirects are set" grep -q '^redirects=3 of 100 changed=true' <(oxpanel-ctl web redirects-set "$WT" --rule "exact /old.html https://new.example/page" --rule "prefix /blog /news/ 308 keep-path keep-query" --rule "exact /q /x 302 keep-query")
+check "the redirects are live" wt_eventually 301 http://127.0.0.1/old.html
 check "an exact redirect answers 301 with its Location" bash -c "[ \"\$(wt_code http://127.0.0.1/old.html)\" = 301 ] && [ \"\$(wt_loc http://127.0.0.1/old.html)\" = https://new.example/page ]"
 check "a prefix redirect keeps the rest of the path and the query (308)" bash -c "[ \"\$(wt_code 'http://127.0.0.1/blog/2024/x?a=1')\" = 308 ] && [ \"\$(wt_loc 'http://127.0.0.1/blog/2024/x?a=1')\" = 'http://$WT/news/2024/x?a=1' ]"
 check "the prefix itself is redirected too" test "$(wt_loc http://127.0.0.1/blog)" = "http://$WT/news/"
@@ -2955,6 +2957,8 @@ echo "-- custom error pages"
 printf '<h1>Nothing here (webt)</h1>\n' > /tmp/wt-404.html
 check "a 404 page is set" grep -q '^page code=404 path=.oxpanel/error-pages/wt.oxtest/404.html present=true' <(oxpanel-ctl web error-page-set "$WT" 404 --file /tmp/wt-404.html)
 check "it is the account's own file" test "$(stat -c %U /home/webt/.oxpanel/error-pages/$WT/404.html)" = webt
+wt_body_has() { local i; for i in $(seq 1 50); do curl -s -H "Host: $WT" "http://127.0.0.1$1" | grep -q "$2" && return 0; sleep 0.1; done; return 1; }
+check "the page is live" wt_body_has /nope 'Nothing here (webt)'
 check "a missing page shows it, with status 404" bash -c "[ \"\$(wt_code http://127.0.0.1/nope)\" = 404 ] && curl -s -H 'Host: $WT' http://127.0.0.1/nope | grep -q 'Nothing here (webt)'"
 check "the internal location is not reachable directly" bash -c "curl -s -H 'Host: $WT' http://127.0.0.1/.oxpanel-error-pages/404.html | grep -q 'Nothing here' && [ \"\$(wt_code http://127.0.0.1/.oxpanel-error-pages/404.html)\" = 404 ]"
 as_user webt sh -c "rm -f /home/webt/.oxpanel/error-pages/$WT/404.html && ln -s /etc/passwd /home/webt/.oxpanel/error-pages/$WT/404.html"
@@ -2967,8 +2971,8 @@ echo "-- protected folders"
 check "a protected folder" grep -q '^folder path=/members enabled=true users=- realm=Members' <(oxpanel-ctl web folder-set "$WT" /members --realm Members)
 check "a user (password on stdin)" grep -q 'users=ann ' <(echo 'Correct-Horse-81' | oxpanel-ctl web folder-user-set "$WT" /members ann)
 AUTHF="$(ls /etc/nginx/oxpanel-auth/$WT/*.htpasswd)"
-check "the password file is root:nginx 0640 in a 2750 directory" bash -c "[ \"\$(stat -c '%U:%G %a' $AUTHF)\" = 'root:nginx 640' ] && [ \"\$(stat -c '%U:%G %a' /etc/nginx/oxpanel-auth/$WT)\" = 'root:nginx 2750' ]"
-check "it holds a bcrypt hash, never the password" bash -c "grep -q '^ann:\$2y\$08\$' $AUTHF && ! grep -rq Correct-Horse-81 /etc/nginx /var/lib/oxpanel"
+check "the password file is root:nginx 0640 in a 0750 directory" bash -c "[ \"\$(stat -c '%U:%G %a' $AUTHF)\" = 'root:nginx 640' ] && [ \"\$(stat -c '%U:%G %a' /etc/nginx/oxpanel-auth/$WT)\" = 'root:nginx 750' ]"
+check "it holds a bcrypt hash, never the password" bash -c "grep -q '^ann:[$]2y[$]08[$]' $AUTHF && ! grep -rq Correct-Horse-81 /etc/nginx /var/lib/oxpanel"
 check_not "the account cannot read it" as_user webt cat "$AUTHF"
 check "without credentials: 401" wt_eventually 401 http://127.0.0.1/members/s.html
 check "with credentials: 200 and the file" bash -c "curl -s -u ann:Correct-Horse-81 -H 'Host: $WT' http://127.0.0.1/members/s.html | grep -qx secret"
