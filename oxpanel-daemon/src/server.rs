@@ -4,6 +4,7 @@ use tonic::service::interceptor::InterceptedService;
 
 mod essentials;
 mod mail;
+mod webtools;
 
 /// Largest request the daemon will decode. Every message is a handful of
 /// short strings; anything bigger is a mistake or an attack.
@@ -59,6 +60,7 @@ pub struct Engine {
     ctx: Ctx,
     dns: crate::dns::DnsService,
     mail: crate::mail::MailService,
+    web: crate::webtools::WebToolsService,
 }
 
 /// Interceptor type used by [`Engine::into_service`].
@@ -84,6 +86,7 @@ impl Engine {
             ),
             dns: crate::dns::DnsService::new(ctx.clone()),
             mail: crate::mail::MailService::new(ctx.clone()),
+            web: crate::webtools::WebToolsService::new(ctx.clone()),
             host: HostService::new(ctx.clone()),
             ctx,
         }
@@ -240,6 +243,9 @@ fn drift_to(d: &Drift) -> pb::Drift {
         DriftKind::HostCertificateKeyExposed => pb::DriftKind::HostCertificateKeyExposed,
         DriftKind::OrphanHostCertificateFile => pb::DriftKind::OrphanHostCertificateFile,
         DriftKind::HostCertificateChallengeDrift => pb::DriftKind::HostCertificateChallengeDrift,
+        DriftKind::WebAuthFileDrift => pb::DriftKind::WebAuthFileDrift,
+        DriftKind::OrphanWebAuthFile => pb::DriftKind::OrphanWebAuthFile,
+        DriftKind::ErrorPageMissing => pb::DriftKind::ErrorPageMissing,
     };
     pb::Drift {
         kind: kind.into(),
@@ -420,6 +426,10 @@ fn vhost_to(rec: &VHostRecord) -> pb::VirtualHost {
         dns_opt_out: !rec.dns.is_on(),
         // Filled in where the zone store is at hand (see `with_dns_zone`).
         dns_zone: String::new(),
+        redirect_count: webtools::count(rec.web.redirects.len()),
+        error_page_count: webtools::count(rec.web.error_pages.len()),
+        protected_folder_count: webtools::count(rec.web.folders.len()),
+        ip_block_count: webtools::count(rec.web.ip_block.len()),
     }
 }
 
@@ -881,6 +891,7 @@ impl OxPanelEngine for Engine {
                 jails: i.login_banning.jails,
                 detail: i.login_banning.detail,
             }),
+            web_tool_limits: Some(webtools::limits()),
             ..pb::HostInfo::default()
         };
         self.essentials_info(&mut info, i.php_cli);
@@ -2319,6 +2330,92 @@ impl OxPanelEngine for Engine {
             size_bytes: chunk.size,
             eof: chunk.eof,
         }))
+    }
+
+    // --- Tier 1: web tools (server/webtools.rs) -----------------------------
+
+    async fn list_redirects(
+        &self,
+        req: Request<pb::ListRedirectsRequest>,
+    ) -> Result<Response<pb::RedirectList>, Status> {
+        self.list_redirects_rpc(req)
+    }
+
+    async fn set_redirects(
+        &self,
+        req: Request<pb::SetRedirectsRequest>,
+    ) -> Result<Response<pb::RedirectList>, Status> {
+        self.set_redirects_rpc(req).await
+    }
+
+    async fn get_error_pages(
+        &self,
+        req: Request<pb::GetErrorPagesRequest>,
+    ) -> Result<Response<pb::ErrorPageList>, Status> {
+        self.get_error_pages_rpc(req).await
+    }
+
+    async fn set_error_page(
+        &self,
+        req: Request<pb::SetErrorPageRequest>,
+    ) -> Result<Response<pb::ErrorPageList>, Status> {
+        self.set_error_page_rpc(req).await
+    }
+
+    async fn reset_error_page(
+        &self,
+        req: Request<pb::ResetErrorPageRequest>,
+    ) -> Result<Response<pb::ErrorPageList>, Status> {
+        self.reset_error_page_rpc(req).await
+    }
+
+    async fn list_protected_folders(
+        &self,
+        req: Request<pb::ListProtectedFoldersRequest>,
+    ) -> Result<Response<pb::ProtectedFolderList>, Status> {
+        self.list_protected_folders_rpc(req)
+    }
+
+    async fn put_protected_folder(
+        &self,
+        req: Request<pb::PutProtectedFolderRequest>,
+    ) -> Result<Response<pb::ProtectedFolderList>, Status> {
+        self.put_protected_folder_rpc(req).await
+    }
+
+    async fn remove_protected_folder(
+        &self,
+        req: Request<pb::RemoveProtectedFolderRequest>,
+    ) -> Result<Response<pb::ProtectedFolderList>, Status> {
+        self.remove_protected_folder_rpc(req).await
+    }
+
+    async fn put_protected_folder_user(
+        &self,
+        req: Request<pb::PutProtectedFolderUserRequest>,
+    ) -> Result<Response<pb::ProtectedFolderList>, Status> {
+        self.put_protected_folder_user_rpc(req).await
+    }
+
+    async fn remove_protected_folder_user(
+        &self,
+        req: Request<pb::RemoveProtectedFolderUserRequest>,
+    ) -> Result<Response<pb::ProtectedFolderList>, Status> {
+        self.remove_protected_folder_user_rpc(req).await
+    }
+
+    async fn get_ip_blocklist(
+        &self,
+        req: Request<pb::GetIpBlocklistRequest>,
+    ) -> Result<Response<pb::IpBlocklist>, Status> {
+        self.get_ip_blocklist_rpc(req)
+    }
+
+    async fn set_ip_blocklist(
+        &self,
+        req: Request<pb::SetIpBlocklistRequest>,
+    ) -> Result<Response<pb::IpBlocklist>, Status> {
+        self.set_ip_blocklist_rpc(req).await
     }
 }
 

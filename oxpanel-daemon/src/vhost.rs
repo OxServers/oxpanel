@@ -167,6 +167,8 @@ impl VHostService {
         }
 
         let path = nginx::conf_path(&cfg.nginx_conf_dir, &domain);
+        // Not part of the request (SetPhpSettings, the web tools' RPCs): kept.
+        let (php_settings, web) = existing.as_ref().map(kept).unwrap_or_default();
         let rec = VHostRecord {
             version: RECORD_VERSION,
             domain: domain.to_string(),
@@ -184,12 +186,9 @@ impl VHostService {
             // The certificate is not part of the request: it stays as it is.
             tls: existing.as_ref().and_then(|e| e.tls.clone()),
             auto_https: req.auto_https,
-            // Not part of the request either (SetPhpSettings): kept.
-            php_settings: existing
-                .as_ref()
-                .map(|e| e.php_settings.clone())
-                .unwrap_or_default(),
+            php_settings,
             dns: req.dns,
+            web,
         };
         // The pool must be listening before Nginx is told to use it.
         let pool_changed = if rec.php {
@@ -439,6 +438,9 @@ impl VHostService {
         }
         // Whatever the record says: a unit for this name must not outlive the site.
         app::remove_app(&self.ctx, &domain).await?;
+        // The web tools' files: password files, error pages (as the account).
+        let owner = self.ctx.store.load_tenant(&Username::parse(&rec.tenant)?)?;
+        crate::webtools::forget_site(&self.ctx, &rec, owner.as_ref()).await?;
         // The record goes last. Until then a repeated request finds it and
         // finishes whatever an interrupted attempt left behind; deleting it
         // first would strand a running PHP pool or application with nothing
@@ -697,7 +699,7 @@ impl VHostService {
     }
 
     /// Persistent SELinux label for the document root, then apply it.
-    async fn label_docroot(&self, root: &Path) -> Result<()> {
+    pub(crate) async fn label_docroot(&self, root: &Path) -> Result<()> {
         let timeout = self.ctx.config.command_timeout;
         let out = self
             .ctx
@@ -722,7 +724,7 @@ impl VHostService {
         Ok(())
     }
 
-    async fn unlabel_docroot(&self, root: &Path) -> Result<()> {
+    pub(crate) async fn unlabel_docroot(&self, root: &Path) -> Result<()> {
         let timeout = self.ctx.config.command_timeout;
         let out = self
             .ctx
@@ -781,6 +783,11 @@ async fn dns_follows(
     }
     // The names the account's sites may send mail as.
     crate::mail::accounts_changed(ctx).await;
+}
+
+/// What `configure` keeps of an existing site: the settings other RPCs own.
+fn kept(e: &VHostRecord) -> (crate::php_settings::PhpSettings, crate::webtools::WebTools) {
+    (e.php_settings.clone(), e.web.clone())
 }
 
 /// Validate, de-duplicate and sort the aliases of `domain`.
@@ -886,6 +893,7 @@ pub(crate) fn render_vhost(
         redirect: vhost.redirect_https,
         hsts: vhost.hsts,
     });
+    let web = crate::webtools::render::SiteWeb::prepare(cfg, &tenant.home, &domain, &vhost.web)?;
     nginx::render_server_block(&nginx::ServerBlock {
         domain: &domain,
         aliases: &aliases,
@@ -899,6 +907,7 @@ pub(crate) fn render_vhost(
         acme_challenge_dir: &challenges,
         tls,
         php_tuning,
+        web: web.as_ref(),
     })
 }
 
@@ -982,6 +991,8 @@ pub(crate) async fn sync_tenant_configs(
         .filter(|v| v.tenant == tenant.username)
     {
         any = true;
+        // Password files first: the rendered block refers to them.
+        crate::webtools::auth::write_files(ctx, v).await?;
         let block = render_vhost(&ctx.config, tenant, v)?;
         let previous = fsutil::read_optional(&v.config_path)?;
         if fsutil::write_atomic(&v.config_path, block.as_bytes(), nginx::CONF_MODE)? {
@@ -994,6 +1005,14 @@ pub(crate) async fn sync_tenant_configs(
     match nginx::test_config(ctx.sys.as_ref(), timeout).await? {
         Ok(()) => {
             nginx::reload(ctx.sys.as_ref(), timeout).await?;
+            for v in ctx
+                .store
+                .list_vhosts()?
+                .iter()
+                .filter(|v| v.tenant == tenant.username)
+            {
+                crate::webtools::auth::prune(&ctx.config, v)?;
+            }
             Ok(true)
         }
         Err(output) => {

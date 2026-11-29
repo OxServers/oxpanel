@@ -35,6 +35,8 @@
 //! - [`mail`]     — email: mail domains, mailboxes, forwarders and
 //!   autoresponders on Postfix, Dovecot and Rspamd, the policy service that
 //!   counts and limits sending, and the webmail.
+//! - [`webtools`] — redirects, custom error pages, password-protected
+//!   folders and the IP blocker of a site (all in its Nginx server block).
 //! - [`host`]     — host information and record ↔ OS reconciliation.
 //! - [`auth`]     — peer-credential gate for the UNIX socket.
 //! - [`server`]   — gRPC ↔ domain mapping.
@@ -85,6 +87,8 @@ pub mod tenant;
 pub mod tls;
 pub mod validate;
 pub mod vhost;
+/// Redirects, custom error pages, password-protected folders, IP blocker (engine 0.4.0).
+pub mod webtools;
 pub mod worker;
 
 /// Property tests of crate-private parsers (the public ones are covered by

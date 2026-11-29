@@ -407,7 +407,7 @@ proptest! {
                 suspended: mode == 3, access_log: access, error_log: error,
                 php_socket: (mode == 1).then_some(php_sock),
                 app_socket: (mode == 2).then_some(app_sock),
-                acme_challenge_dir: Path::new("/var/lib/oxpanel-acme/challenges"), tls: None, php_tuning: None,
+                acme_challenge_dir: Path::new("/var/lib/oxpanel-acme/challenges"), tls: None, php_tuning: None, web: None,
             })
         };
         let out = render(&d, &aliases, &name, &docroot, &access, &error, &php_sock, &app_sock).expect("valid inputs render");
@@ -460,7 +460,7 @@ proptest! {
             access_log: &p[1], error_log: &p[2],
             php_socket: (mode == 1).then_some(p[3].as_path()),
             app_socket: (mode == 2).then_some(p[4].as_path()),
-            acme_challenge_dir: Path::new("/var/lib/oxpanel-acme/challenges"), tls: None, php_tuning: None,
+            acme_challenge_dir: Path::new("/var/lib/oxpanel-acme/challenges"), tls: None, php_tuning: None, web: None,
         });
         let reference = block(&good.iter().map(PathBuf::from).collect::<Vec<_>>()).expect("reference");
         if let Ok(out) = block(&paths) {
@@ -626,6 +626,7 @@ proptest! {
             auto_https: oxpanel_daemon::records::AutoHttpsChoice::On,
             php_settings: oxpanel_daemon::php_settings::PhpSettings::default(),
             dns: oxpanel_daemon::records::DnsChoice::On,
+            web: oxpanel_daemon::webtools::WebTools::default(),
         };
         store.save_vhost(&v).expect("save vhost");
         prop_assert_eq!(store.load_vhost(&d).expect("load"), Some(v));
@@ -662,6 +663,7 @@ proptest! {
             auto_https: oxpanel_daemon::records::AutoHttpsChoice::On,
             php_settings: oxpanel_daemon::php_settings::PhpSettings::default(),
             dns: oxpanel_daemon::records::DnsChoice::On,
+            web: oxpanel_daemon::webtools::WebTools::default(),
         };
         let _ = store.save_vhost(&v);
         // Everything that exists is inside the two record directories.

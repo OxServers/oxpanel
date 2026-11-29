@@ -69,6 +69,10 @@ pub enum DriftKind {
     HostCertificateKeyExposed,
     OrphanHostCertificateFile,
     HostCertificateChallengeDrift,
+    // Tier 1 web tools (engine 0.4.0).
+    WebAuthFileDrift,
+    OrphanWebAuthFile,
+    ErrorPageMissing,
 }
 
 /// One difference between a record and the operating system.
@@ -366,6 +370,9 @@ impl HostService {
         out.extend(crate::dns::drifts(&self.ctx).await?);
         out.extend(crate::mail::drifts(&self.ctx).await?);
         out.extend(crate::host_certs::drifts(&self.ctx)?);
+        // Tier 1 web tools: password files, custom error pages.
+        crate::webtools::auth::drifts(&self.ctx, &vhosts, &mut out).await?;
+        crate::webtools::error_pages::drifts(&self.ctx, &by_name, &vhosts, &mut out).await?;
         Ok(out)
     }
 
@@ -1170,6 +1177,7 @@ mod tests {
             auto_https: crate::records::AutoHttpsChoice::On,
             php_settings: crate::php_settings::PhpSettings::default(),
             dns: crate::records::DnsChoice::On,
+            web: crate::webtools::WebTools::default(),
         };
         h.ctx.store.save_vhost(&orphan_site)?;
 
