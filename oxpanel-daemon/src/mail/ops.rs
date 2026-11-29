@@ -725,15 +725,24 @@ pub async fn reload(ctx: &Ctx, c: Changed) -> Result<()> {
     if c.resolver && ctx.config.mail.resolver_offered() {
         units.push(RESOLVER_SERVICE);
     }
-    if c.rspamd {
-        units.push(RSPAMD_SERVICE);
-    }
     if c.policy {
         units.push(POLICY_SERVICE);
     }
     for unit in units {
         ctx.sys
             .run_ok(systemctl(ctx).args(["reload-or-restart", "--", unit]))
+            .await?;
+    }
+    // Rspamd is restarted, never reloaded: its main process keeps the
+    // listening sockets it opened when it started, so a reload does not drop
+    // the TCP listeners of the package's default configuration (found with
+    // rspamd 4.3.1, which a fresh host gets enabled and already running:
+    // 11332-11334 stayed open on the loopback after the engine's
+    // configuration said "UNIX socket only"). A restart is rare (the
+    // filter's files changed) and Postfix tempfails the few seconds.
+    if c.rspamd {
+        ctx.sys
+            .run_ok(systemctl(ctx).args(["restart", "--", RSPAMD_SERVICE]))
             .await?;
     }
     if c.nginx {

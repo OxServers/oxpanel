@@ -274,7 +274,22 @@ async fn setting_up_a_domain_runs_exactly_these_commands() {
         .filter(|a| a.len() == 3 && a[0] == "reload-or-restart" && a[1] == "--")
         .map(|a| a[2].clone())
         .collect();
-    assert_eq!(units, [ops::POSTFIX_SERVICE, ops::RSPAMD_SERVICE]);
+    assert_eq!(units, [ops::POSTFIX_SERVICE]);
+    // Rspamd is restarted, never reloaded: a reload keeps the listeners its
+    // main process opened at start (the package's TCP ports 11332-11334).
+    let restarted: Vec<Vec<String>> = h
+        .argvs(bin::SYSTEMCTL)
+        .into_iter()
+        .filter(|a| a.iter().any(|x| x == ops::RSPAMD_SERVICE))
+        .collect();
+    assert_eq!(
+        restarted,
+        [vec![
+            "restart".to_owned(),
+            "--".to_owned(),
+            ops::RSPAMD_SERVICE.to_owned()
+        ]]
+    );
     // Setting the same again changes nothing and reloads nothing.
     h.sys.clear_calls();
     let (_, created) = h
@@ -287,7 +302,7 @@ async fn setting_up_a_domain_runs_exactly_these_commands() {
     assert!(
         !h.argvs(bin::SYSTEMCTL)
             .iter()
-            .any(|a| a[0] == "reload-or-restart"),
+            .any(|a| a[0] == "reload-or-restart" || a[0] == "restart"),
         "{:?}",
         h.argvs(bin::SYSTEMCTL)
     );
