@@ -295,4 +295,33 @@ residual risk); themes or plugins beyond the package's.
 
 ## As built
 
-(Completed at the end of the stream.)
+As designed, with these details settled on the way:
+
+- **Package facts verified** in the dev image and on the VM: EPEL 9
+  `phpMyAdmin-5.2.3-1.el9` (noarch); `vendor_config.php` fixes
+  `configFile=/etc/phpMyAdmin/config.inc.php`, `tempDir` and `cacheDir` under
+  `/var/lib/phpMyAdmin` (apache 0750; the shipped `routes.cache.php` is
+  read through the group `apache`); `/etc/phpMyAdmin` is `root:apache 0750`;
+  it ships `/etc/nginx/default.d/phpMyAdmin.conf` and
+  `/etc/httpd/conf.d/phpMyAdmin.conf`; it requires `webserver`, which Nginx
+  provides (httpd is not installed — checked in phase 23).
+- **Ending a session** is `DROP USER IF EXISTS` *then* `KILL USER` in one
+  script: once dropped nobody can connect, so no connection can slip in
+  between (`KILL USER` of an account without connections, or without an
+  account, succeeds on MariaDB 10.5 — checked).
+- **The engine writes the host-certificate registration** (and removes it,
+  with the certificate pair, when switched off), rather than `install.sh`.
+- **The database module's foreign-reach checks** (`claimable` when a
+  database is created, `Reconcile`'s check of accounts reaching managed
+  databases) skip the browser's temporary accounts, which the browser's own
+  drift check covers; otherwise a database dropped and created again under
+  the same name during a session would have been refused as "reachable by an
+  account OxPanel does not manage" (test
+  `a_dropped_database_does_not_block_its_recreation`).
+- **Sign-out**: phpMyAdmin's "log out" goes to the sign-on page (`GET`), which
+  destroys the signon session; the temporary account stays until expiry or
+  Close (nobody holds its password any more).
+- **Dry run** switches the browser on always (with `db.dry-run.example`
+  unless a name is configured).
+- `HostInfo` uses one message field (50); 51–52 and drift kind 55 stay
+  reserved and unused.
