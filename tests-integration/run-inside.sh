@@ -2912,6 +2912,114 @@ else
   echo "skip - Postfix, Dovecot or Rspamd not installed"
 fi
 
+echo "== one-click apps (engine 0.4.0)"
+# The real installer path, offline: the fixture release (tests-integration/
+# fixtures/apps-wordpress) from a file:// source, its SHA-1, unpacking as the
+# account, database and user, wp-config.php, php-cli as the account; then
+# Nginx and PHP-FPM serve it and its login checks the generated password.
+APPFIX=""
+for d in "$(cd "$(dirname "$0")" && pwd)/fixtures/apps-wordpress" /work/tests-integration/fixtures/apps-wordpress; do
+  [ -x "$d/build.sh" ] && { APPFIX="$d"; break; }
+done
+if [ -n "$APPFIX" ] && [ -x /usr/bin/php ] && [ -x /usr/sbin/php-fpm ] && [ -x /usr/bin/mariadb ] && rpm -q php-mysqlnd >/dev/null 2>&1 \
+   && systemctl cat mariadb.service >/dev/null 2>&1; then
+  systemctl -q is-active mariadb || systemctl start mariadb
+  APPSRC=/srv/oxpanel-apps-fixture
+  rm -rf "$APPSRC"; bash "$APPFIX/build.sh" "$APPSRC"
+  cp -p /etc/oxpanel/daemon.env /root/apps-daemon.env.bak
+  sed -i '/^OXPANEL_APPS_/d' /etc/oxpanel/daemon.env
+  echo "OXPANEL_APPS_WORDPRESS_SOURCE=file://$APPSRC/wordpress-fixture.tar.gz" >> /etc/oxpanel/daemon.env
+  systemctl restart oxpanel-daemon
+  appsql() { mariadb --no-defaults --user=root --batch --raw --skip-column-names -e "$1"; }
+  check "the package made the download account and the cache" bash -c 'id oxpanel-apps && test "$(stat -c "%U %a" /var/lib/oxpanel-apps/download)" = "oxpanel-apps 700" && test "$(stat -c "%U %a" /var/lib/oxpanel-apps/verified)" = "root 755"'
+  check "host info: apps available" grep -q '^apps_available=true ' <(oxpanel-ctl host info)
+  check "the catalogue lists WordPress from the configured source" grep -q "^app=wordpress name=WordPress min_php=7.4 needs_database=true source=file://$APPSRC/wordpress-fixture.tar.gz" <(oxpanel-ctl apps catalog)
+  oxpanel-ctl tenant create wpa >/dev/null
+  oxpanel-ctl tenant create wpb >/dev/null
+  oxpanel-ctl vhost set wpa.test --tenant wpa --php >/dev/null
+  oxpanel-ctl vhost set wpb.test --tenant wpb --php >/dev/null
+  oxpanel-ctl vhost set wpa-static.test --tenant wpa --root static >/dev/null
+  out="$(oxpanel-ctl apps install --tenant wpa --domain wpa.test --path blog --title "Fixture blog" --admin-user siteadmin --admin-email owner@wpa.test --auto-updates 2>&1)"
+  echo "$out" | sed 's/^admin_password=.*/admin_password=<hidden>/'
+  check "installation succeeded" grep -q ' state=succeeded step=done percent=100 code=-' <<<"$out"
+  WPPW="$(sed -n 's/^admin_password=//p' <<<"$out")"
+  WPJOB="$(sed -n 's/^job=\([^ ]*\) .*/\1/p' <<<"$out")"
+  WPINST="$(sed -n 's/^installation=\([^ ]*\) .*/\1/p' <<<"$out")"
+  check "the administrator password was handed out once (24 characters)" test "${#WPPW}" = 24
+  check "asking again does not show it" grep -q '^admin_password_state=already_returned$' <(oxpanel-ctl apps job --tenant wpa "$WPJOB")
+  check_not "the password is not in the job output" grep -q "$WPPW" <(oxpanel-ctl apps job --tenant wpa "$WPJOB"; oxpanel-ctl apps jobs --tenant wpa)
+  check "the version is read from the files" grep -q "version=6.9-fixture url=http://wpa.test/blog" <<<"$out"
+  B=/home/wpa/public_html/blog
+  check "files belong to the account" test "$(stat -c '%U:%G' $B/index.php $B/wp-includes/version.php | sort -u)" = "wpa:wpa"
+  check "wp-config.php is private to the account (0600)" test "$(stat -c '%U %a' $B/wp-config.php)" = "wpa 600"
+  check_not "the web server cannot read wp-config.php" setpriv --reuid=nginx --regid=nginx --clear-groups -- cat $B/wp-config.php
+  check_not "another account cannot read wp-config.php" as_user wpb cat $B/wp-config.php
+  check "no staging folder is left" bash -c '! ls -a "$1" | grep -q "^.oxpanel-app-"' _ "$B"
+  check "wp-config.php names the account's own database" grep -q "define( 'DB_NAME', 'wpa_wp1' );" $B/wp-config.php
+  check "the database and its user exist" bash -c 'oxpanel-ctl db list --tenant wpa | grep -q wpa_wp1 && oxpanel-ctl db user-list --tenant wpa | grep -q wpa_wp1'
+  check "the installer's e-mail notification was replaced (no mail sent)" test ! -e $B/wp-content/notification-was-sent
+  check "the front page is served by Nginx and PHP-FPM from the database" body_eventually wpa.test /blog/ "FIXTURE-WP Fixture blog http://wpa.test/blog"
+  check "wp-login.php answers 200" test "$(code_of wpa.test /blog/wp-login.php)" = 200
+  check "the generated password logs in" test "$(curl -s -H 'Host: wpa.test' --data-urlencode log=siteadmin --data-urlencode "pwd=$WPPW" http://127.0.0.1/blog/wp-login.php)" = "LOGIN OK"
+  check "a wrong password does not" test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: wpa.test' --data-urlencode log=siteadmin --data-urlencode pwd=wrong http://127.0.0.1/blog/wp-login.php)" = 403
+  check_not "the passwords never reached the journal" bash -c 'journalctl --no-pager -b | grep -qF -- "$1"' _ "$WPPW"
+  DBPWAPP="$(sed -n "s/^define( 'DB_PASSWORD', '\(.*\)' );/\1/p" $B/wp-config.php)"
+  check_not "nor the database password" bash -c 'journalctl --no-pager -b | grep -qF -- "$1"' _ "$DBPWAPP"
+  check "no installer input file is left" test -z "$(ls -A /var/lib/oxpanel/apps/jobs | grep -v '\.json$' || true)"
+  check "the release is in the verified cache, root-owned and readable" bash -c 'ls /var/lib/oxpanel-apps/verified/*.tar.gz >/dev/null && test "$(stat -c "%U %a" /var/lib/oxpanel-apps/verified/*.tar.gz | sort -u)" = "root 644"'
+  check "the download directory is empty again" test -z "$(ls -A /var/lib/oxpanel-apps/download)"
+  check "the installation is listed with its version (1 of 10)" bash -c 'l="$(oxpanel-ctl apps list --tenant wpa)"; grep -q "^installations=1 max=10$" <<<"$l" && grep -q "installation=$1 app=wordpress domain=wpa.test path=/blog state=ready managed=true version=6.9-fixture" <<<"$l"' _ "$WPINST"
+  check "automatic updates: the must-use plugin is there" test -f $B/wp-content/mu-plugins/oxpanel-auto-updates.php
+  check "automatic updates off removes it" bash -c 'oxpanel-ctl apps auto-updates --tenant wpa "$1" off | grep -q auto_updates=false && test ! -e "$2"' _ "$WPINST" $B/wp-content/mu-plugins/oxpanel-auto-updates.php
+  check "and on writes it again, as the account" bash -c 'oxpanel-ctl apps auto-updates --tenant wpa "$1" on >/dev/null && test "$(stat -c %U "$2")" = wpa' _ "$WPINST" $B/wp-content/mu-plugins/oxpanel-auto-updates.php
+  out="$(oxpanel-ctl apps reset-password --tenant wpa "$WPINST")"
+  NEWPW="$(sed -n 's/^admin_password=//p' <<<"$out")"
+  check "the reset password logs in" test "$(curl -s -H 'Host: wpa.test' --data-urlencode log=siteadmin --data-urlencode "pwd=$NEWPW" http://127.0.0.1/blog/wp-login.php)" = "LOGIN OK"
+  check "the old one does not" test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: wpa.test' --data-urlencode log=siteadmin --data-urlencode "pwd=$WPPW" http://127.0.0.1/blog/wp-login.php)" = 403
+  # Refusals, before anything is created.
+  as_user wpa sh -c 'mkdir -p /home/wpa/public_html/full && echo x > /home/wpa/public_html/full/x.html && ln -s /etc /home/wpa/public_html/link'
+  check "a folder that is not empty is refused" grep -q 'target_not_empty' <(oxpanel-ctl apps install --tenant wpa --domain wpa.test --path full --title t --admin-user a --admin-email a@wpa.test 2>&1 || true)
+  check "a symlinked folder is refused" grep -q 'target_symlink' <(oxpanel-ctl apps install --tenant wpa --domain wpa.test --path link --title t --admin-user a --admin-email a@wpa.test 2>&1 || true)
+  check "a site without PHP is refused" grep -q 'site_not_php' <(oxpanel-ctl apps install --tenant wpa --domain wpa-static.test --path x --title t --admin-user a --admin-email a@wpa.test 2>&1 || true)
+  check "another account's site is refused" grep -q 'NotFound' <(oxpanel-ctl apps install --tenant wpb --domain wpa.test --path x --title t --admin-user a --admin-email a@wpa.test 2>&1 || true)
+  check "a folder inside an installation is refused" grep -q 'target_in_use' <(oxpanel-ctl apps install --tenant wpa --domain wpa.test --path blog/inner --title t --admin-user a --admin-email a@wpa.test 2>&1 || true)
+  check "a traversal path is refused" grep -q 'InvalidArgument' <(oxpanel-ctl apps install --tenant wpa --domain wpa.test --path ../x --title t --admin-user a --admin-email a@wpa.test 2>&1 || true)
+  check "the refusals created nothing" bash -c 'test "$(oxpanel-ctl apps list --tenant wpa | head -1)" = "installations=1 max=10" && ! oxpanel-ctl db list --tenant wpa | grep -q wpa_wp2'
+  # Into the document root itself of another account's site.
+  out="$(oxpanel-ctl apps install --tenant wpb --domain wpb.test --title "B site" --admin-user b-admin --admin-email b@wpb.test 2>&1)"
+  check "an installation into the document root itself" grep -q ' state=succeeded ' <<<"$out"
+  check "served at the site's root" body_eventually wpb.test / "FIXTURE-WP B site http://wpb.test"
+  check "the cache was reused (one release, one checksum)" test "$(ls /var/lib/oxpanel-apps/verified | wc -l)" = 1
+  # A failure is rolled back: a source whose checksum does not match.
+  echo 0000000000000000000000000000000000000000 > "$APPSRC/wordpress-fixture.tar.gz.sha1"
+  rm -f /var/lib/oxpanel-apps/verified/*.tar.gz
+  out="$(oxpanel-ctl apps install --tenant wpa --domain wpa.test --path second --title t --admin-user a --admin-email a@wpa.test 2>&1 || true)"
+  check "a wrong checksum fails the job (checksum_mismatch)" grep -q 'state=failed step=cleanup .*code=checksum_mismatch' <<<"$out"
+  check "and leaves nothing behind" bash -c 'test ! -e /home/wpa/public_html/second && ! oxpanel-ctl db list --tenant wpa | grep -q wpa_wp2 && test "$(oxpanel-ctl apps list --tenant wpa | head -1)" = "installations=1 max=10" && test -z "$(ls -A /var/lib/oxpanel-apps/download)"'
+  bash "$APPFIX/build.sh" "$APPSRC"
+  # Removal: files as the account, the database into the trash.
+  as_user wpa sh -c 'echo mine > /home/wpa/public_html/blog/mine.txt'
+  check "removal" grep -q '^removed=true database_trash_id=' <(oxpanel-ctl apps remove --tenant wpa "$WPINST")
+  check "the installation's files are gone, the account's own file stays" bash -c 'test ! -e /home/wpa/public_html/blog/wp-config.php && test ! -e /home/wpa/public_html/blog/wp-includes && test -f /home/wpa/public_html/blog/mine.txt'
+  check "its database is in the trash, its user gone" bash -c 'oxpanel-ctl db trash-list wpa | grep -q " wpa_wp1 " && ! oxpanel-ctl db user-list --tenant wpa | grep -q wpa_wp1'
+  check "removing again says so" grep -q '^removed=false' <(oxpanel-ctl apps remove --tenant wpa "$WPINST")
+  check "no apps drift" bash -c '! oxpanel-ctl host reconcile | grep -q "APP_"'
+  # Suspension: changes refused, listing still works.
+  WPBINST="$(oxpanel-ctl apps list --tenant wpb | sed -n 's/^installation=\([^ ]*\) .*/\1/p')"
+  oxpanel-ctl tenant suspend wpb >/dev/null
+  check "a suspended account's installations cannot be changed (account_suspended)" grep -q 'account_suspended' <(oxpanel-ctl apps reset-password --tenant wpb "$WPBINST" 2>&1 || true)
+  check "but are still listed" grep -q '^installations=1 ' <(oxpanel-ctl apps list --tenant wpb)
+  oxpanel-ctl tenant resume wpb >/dev/null
+  # Clean up: the accounts with everything they have.
+  for t in wpa wpb; do oxpanel-ctl tenant delete "$t" --cascade --confirm "$t" --wait >/dev/null; done
+  check "the accounts are gone with their app records" bash -c '! id wpa 2>/dev/null && ! id wpb 2>/dev/null && test -z "$(ls /var/lib/oxpanel/apps/installations)"'
+  cp -p /root/apps-daemon.env.bak /etc/oxpanel/daemon.env
+  systemctl restart oxpanel-daemon
+  rm -rf "$APPSRC"
+else
+  echo "skip - php-cli, php-fpm, php-mysqlnd, MariaDB or the fixture is missing"
+fi
+
 echo "== teardown"
 check "vhost removed" grep -q '^removed=true' <(oxpanel-ctl vhost remove example.test)
 check "config gone" test ! -e /etc/nginx/oxpanel.d/example.test.conf

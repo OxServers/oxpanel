@@ -295,6 +295,39 @@ What stops each attempt (tests: `run-inside.sh` "email", acceptance phase
   nothing writable); they connect to one configured public mail server
   (`OXPANEL_MAIL_PORT25_CHECK`, `off` to never do so) and send nothing.
 
+### 3.6 One-click apps (engine 0.4.0): a customer, its code, a release, the download account
+
+The installer brings code from the Internet into a customer's site and runs
+it (design record `docs/superpowers/specs/2026-11-29-tier1-apps-design.md`).
+
+| Attack | What stops it | Proved by |
+|---|---|---|
+| A request path that leaves the document root (`../`, absolute, `//`, a dot-name, the engine's staging name) | `SubPath` allow-list (components `[A-Za-z0-9._-]`, no leading dot, ≤ 8 deep), then `openat2(RESOLVE_BENEATH\|RESOLVE_NO_SYMLINKS)` from the home as the account | `tests/tier1_apps_properties.rs`; phase 80 §16 |
+| A symlinked target folder, or a folder on the way | refused before the job (`target_symlink`); the worker resolves with `RESOLVE_NO_SYMLINKS` and works from directory descriptors | `apps/tests` (worker); phase 24 and 80 |
+| The folder swapped for a symlink while the job runs | the worker writes relative to the descriptor it opened (a swap after that redirects nothing; what is placed moves with the folder the account renamed, inside its own home); the installer script refuses a folder whose `realpath` changed; the rollback never removes through a symlink | phase 80 §16 (race loop) |
+| A hostile release (traversal, absolute names, symlink or hard link out, devices, a bomb) | the file manager's extractor as the account; for a release **any** refused entry fails the job and everything is rolled back | `apps/tests` (every variant); phase 80 §16 |
+| A wrong or forged checksum, a tampered cache | the daemon hashes the bytes it copies into a root-owned file and keeps it only on a match; a cached release is hashed again | `apps/tests`; run-inside; phase 80 §16 |
+| The download account (a subverted `curl`) plants a symlink or hard link to `/etc/shadow` and its SHA-1 as "the checksum" | the daemon opens deliveries with `O_NOFOLLOW` and accepts only regular files of `oxpanel-apps` with one link | `apps/fetch` unit test; phase 80 §16 (planting loop) |
+| The download account reads an account's files | `ProtectHome=yes` in its unit, homes 0700 | phase 80 §16 |
+| Another account reads `wp-config.php` (database password, keys) | written 0600 as the account (PHP-FPM is the account; the web server's ACL entry is masked); homes 0700 | run-inside; phases 24 and 80 |
+| Secrets in argv, the environment, `systemctl show`, logs | the worker's request and the installer script reach the units only through `StandardInput=file:` from root-only files removed after the step; values travel base64-encoded inside the script; the administrator password lives in the daemon's memory until handed out once | `apps/tests` (all argv checked); run-inside and phase 24 (journal searched) |
+| Quota exhaustion | estimated before the database is created (`quota_insufficient`); the kernel's quota during the unpacking fails the job and the rollback removes what was placed | phase 24 (inode quota filled), phase 80 §16 |
+
+Residual risks:
+
+- **The origin.** The SHA-1 is published by the same origin as the release
+  (`wordpress.org`, over HTTPS). It protects against a corrupted transfer and a
+  tampered mirror or cache, not against a compromise of the origin itself; no
+  offline-verifiable signature exists for WordPress core. What a compromised
+  release could do is limited to what the account can do (it runs as the
+  account, in its slice), but that includes the account's whole site.
+- **The installed application is the customer's code** from then on:
+  WordPress, its plugins and themes run in the account's PHP-FPM like any
+  uploaded PHP (§3.1); its updates are its own (the engine only switches its
+  updater's scope).
+- The verified cache is world-readable on purpose (public software that every
+  account's unpack unit reads).
+
 ## 4. What the tests prove, by layer
 
 | Layer | Where | Runs in |

@@ -29,6 +29,10 @@ Requires:       gzip
 Recommends:     php-fpm
 # PHP scheduled tasks run PHP's command-line interpreter; without it they are
 # refused (other tasks still work). URL tasks use curl (curl-minimal is enough).
+# One-click apps (engine 0.4.0) need both too, and MariaDB with php-mysqlnd
+# (installed by install.sh); without them installing is reported unavailable.
+# Their account (oxpanel-apps) and cache (/var/lib/oxpanel-apps) come from the
+# sysusers.d and tmpfiles.d files below.
 Recommends:     php-cli
 # Likewise optional: Node.js applications need Node.js 22 or newer. AlmaLinux 9
 # only offers that as a module stream, so these are satisfied (and installed)

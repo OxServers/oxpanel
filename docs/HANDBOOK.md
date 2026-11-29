@@ -973,6 +973,9 @@ needs to confirm a site is live, poll it.
 | `/var/lib/oxpanel/tasks/<tenant>.<name>.json` | `root 0600` | scheduled task record: what it runs, schedule, time zone, time limit, on/off |
 | `/etc/systemd/system/oxpanel-task-<tenant>-<name>.{service,timer}` | `root 0644` | the task's oneshot service (`User=<tenant>`, in the tenant slice) and its timer (enabled into `timers.target`) |
 | `/var/lib/oxpanel/backup-schedules/<tenant>.json` | `root 0600` | a tenant's backup schedule and the scheduler's state (last slot, run, job, result) |
+| `/var/lib/oxpanel/apps/{installations,jobs}/<id>.json` | `root 0600` | one-click apps: installations (site, folder, database, administrator name, the names placed) and their jobs (step, code, what was created); `jobs/<id>.{request,php}` exist only while a step runs (they hold secrets) |
+| `/var/lib/oxpanel-apps/download/` | `oxpanel-apps 0700` | what the download unit wrote, removed once verified |
+| `/var/lib/oxpanel-apps/verified/<sha1>.tar.gz` | `root 0644` | verified releases (public software), read by the customers' unpack units |
 | `/run/oxpanel-php/<username>/<domain>.sock` | `<t>:<t>` + ACL `user:nginx:rw-` | the own pool of a site with PHP settings (the pool section is in the tenant's `/etc/oxpanel-php/<username>.conf`) |
 | SELinux hosts | | `semanage fcontext` equivalence `<docroot> = /usr/share/nginx/html` (labels the tree `httpd_sys_content_t`; a plain rule would be overridden by `file_contexts.homedirs`) |
 | `/var/lib/oxpanel/dns-zones/<zone>.json` | `root 0600` | DNS zone record: tenant, serial, the tenant's records, DNSSEC on/off |
@@ -1740,6 +1743,72 @@ files (`/etc/fail2ban/jail.d/50-oxpanel-*.local`), with a plain-words
 `login_banning_detail=` line otherwise; the engine only reads the files and asks
 systemd whether `fail2ban.service` is active.
 
+### 9.5 One-click apps: WordPress in a customer's site (engine 0.4.0)
+
+The engine installs WordPress into a folder of a customer's PHP site:
+`InstallApp` from the panel, or
+
+```sh
+oxpanel-ctl apps catalog                       # available=true …
+oxpanel-ctl apps install --tenant alice --domain example.com --path blog \
+    --title "Alice's blog" --admin-user alice-admin --admin-email alice@example.com --auto-updates
+# job=ajob… state=succeeded step=done percent=100 code=-
+# installation=inst… version=6.8.3 url=http://example.com/blog admin_url=… admin_user=alice-admin
+# admin_password_state=included
+# admin_password=…            ← shown once; never again
+oxpanel-ctl apps list --tenant alice [--found]
+oxpanel-ctl apps reset-password --tenant alice inst…
+oxpanel-ctl apps auto-updates --tenant alice inst… on|off
+oxpanel-ctl apps remove --tenant alice inst…  # files removed, database into the trash
+```
+
+**What it needs.** `php-cli`, PHP-FPM, `curl`, MariaDB with `php-mysqlnd`
+(the installer's `php` and `mariadb` stages put them there), and what the RPM
+creates: the account `oxpanel-apps` and `/var/lib/oxpanel-apps/{download,verified}`.
+`oxpanel-ctl host info` says `apps_available=true`, or what is missing.
+
+**How it runs.** The release and its SHA-1 are downloaded from
+`https://wordpress.org/latest.tar.gz(.sha1)` by `curl` in a transient unit
+(`oxpanel-apps-fetch-<job>`) as `oxpanel-apps`, which sees no home; the engine
+itself has no network. The engine verifies the checksum into
+`/var/lib/oxpanel-apps/verified/<sha1>.tar.gz` (reused next time; the four most
+recent are kept). Then, **as the customer** (units `oxpanel-apps-files-<job>`
+and `oxpanel-apps-php-<job>`, in its slice and quota): the release is unpacked
+into the folder, `wp-config.php` written (0600) for a new database and user
+`<account>_wp<n>`, and WordPress's own installer run with php-cli. A failure
+removes everything the job created and says why (`code`: `download_failed`,
+`checksum_mismatch`, `quota_insufficient`, `release_invalid`, `install_failed`,
+`interrupted`, …); restarting the engine during a job rolls it back.
+
+**The folder** must be empty or not exist yet (its parent must), below the
+document root (`--path ""`: the root itself), reached without symlinks. Only
+`en_US` ships; another `--locale` is stored and WordPress fetches the language
+pack itself (Dashboard → Updates). With `--auto-updates` a must-use plugin
+(`wp-content/mu-plugins/oxpanel-auto-updates.php`) lets every release, plugin
+and theme update itself; without it WordPress's default applies (minor and
+security releases).
+
+**Hosts without the Internet** (or a local mirror): put the release and its
+`.sha1` (the 40 hexadecimal characters) somewhere `oxpanel-apps` can read, not
+below `/home`, and set
+
+```sh
+OXPANEL_APPS_WORDPRESS_SOURCE=file:///srv/mirror/wordpress-6.8.3.tar.gz
+# or another https:// URL whose checksum is the same URL plus .sha1
+```
+
+in `/etc/oxpanel/daemon.env`, then `systemctl restart oxpanel-daemon`. The
+other settings (`OXPANEL_APPS_MAX_PER_ACCOUNT`, default 10; download size and
+time limits; the step time limit) are listed in `packaging/daemon.env`.
+
+**Lifecycle.** A suspended account's installations cannot be changed (their
+site answers 503 anyway); a running installation is stopped and rolled back.
+Removing a site forgets its installations, but leaves their files in the home
+and their databases with the account. Removing an installation deletes only the
+files it placed and moves its database into the database trash (restorable for
+`OXPANEL_DB_TRASH_DAYS`). WordPress folders the engine did not install are
+listed with `--found` and never touched.
+
 ## 10. Troubleshooting
 
 | Symptom | Cause / fix |
@@ -1823,7 +1892,7 @@ workstation; you only need `/dev/kvm` to be readable — and drives it over SSH.
 | `INSTALL=upgrade` | | Installs the 0.1.0 RPM (built from `OLD_REF`, default `d38bae2`, by `make rpm-old`) by hand, creates tenants and sites, then upgrades with the release's `install.sh` (phase 12). Default phases `10 12 20 30`. |
 | `INSTALL=product` | | The whole product: needs `PANEL_RPM=/path/oxpanel-panel-X.rpm` (built in the panel's repository). Builds the release with the panel in it (`make dist PANEL_RPM=…`) and runs `install.sh --yes --fail2ban --enable-epel --mail --mail-hostname mail.oxacc.test --no-mail-antivirus` on a host with firewalld (email on from the start), keeping the first administrator's one-time password it prints; asserts a second run changes nothing and creates no second administrator. The test host never reaches out: a unit drop-in sets `OXPANEL_MAIL_PORT25_CHECK=off` and points `OXPANEL_ACME_DIRECTORY_URL` at nothing before the engine first starts, and while phase 25 drives email a firewall rule refuses connections to port 25 of any other host. Default phases `10 25 20 30 60 95`. With `KEEP=1` the panel is also reachable from the workstation at `https://127.0.0.1:8443/` and the VM's port 443 at `127.0.0.1:8444` (a browser, or the panel's Playwright suites with `make ui-e2e-host`). |
 | `GIT_REF=<branch or sha>` | current branch | Which commit the git install checks out. CI passes the pushed SHA. |
-| `PHASES="10 15 20 30 40 50 60 70 80 90"` | all | Subset of phases (below). |
+| `PHASES="10 15 20 24 30 40 50 60 70 80 90"` | all | Subset of phases (below). |
 | `KEEP=1` | | Leave the VM running afterwards; the report prints the `ssh` line (`make acceptance-destroy` removes it). |
 | `SOAK_N=20` | | Cycles for the soak phase. |
 | `CONTINUE=1` | | Run remaining phases after a failure. |
@@ -1835,6 +1904,7 @@ Phases: **10** install (`dnf install` of the RPM or the handbook's source instal
 **16** (installer mode) fail2ban: wrong SFTP passwords from one address of a network namespace get it banned, a correct login from another address works, an address on the ignore list is never banned, no AVC denials ·
 **25** (product mode) the panel as a deployed service (unit, `panelapi`, SELinux domain, socket and file modes, Nginx order, firewall, reconcile clean), its transport (HTTPS, HTTP/2, TLS versions, body limits, the proxy secret on the socket), then **the whole product driven through the panel's HTTPS API as a browser does** (`phases/product/drive.py`: cookie, CSRF token, Origin, forced password change, two-factor enrolment; plan, reseller, customer and hosting account; static, PHP and Node.js sites fetched through Nginx; content uploaded over SFTP; certificate upload; the file manager (chunked upload, listing, editor, downloads compared byte for byte and their headers); PHP settings seen by a PHP page; a scheduled task run now; DNS hosting switched on with the installer and a record resolved with `dig`; email (`phases/product/mail.py`: a mail domain whose records appear in the hosted zone, mailboxes with a generated and a chosen password, delivery on port 25 read over IMAPS and POP3S with them, submission on 587 and 465, sending as another mailbox refused, the DKIM signature verified against the key the panel shows, forwarder, catch-all, autoresponder, a plan's mailbox, size and hourly sending limits enforced, an external provider and back, DKIM rotation in one step and in two steps, the deliverability check, the queue as administrator, webmail opened and signed in to with the panel-made password, a suspended account's mail frozen and deferred, another customer refused, mailbox deletion, mail in the backup restored, the account deletion refused with `account_has_mail` and then done in one step leaving nothing behind, and the domain taken up by another account); database used from PHP; backup and restore; suspend and resume; the database trash emptied, then the one-step deletion of the account), and what a tenant's code can reach of the panel (socket, database, secret, key; forged forwarding headers) ·
 **20** the 1219-check integration suite on the real host (`tests-integration/run-inside.sh`: everything above plus HTTPS and ACME against a local test CA, SFTP, quotas, databases and backups) ·
+**24** one-click apps: the fixture "WordPress" release installed for real from a `file://` source (SHA-1, unpacking and php-cli as the account, database), served by Nginx and PHP-FPM, its login checked; list, reset, automatic updates, refusals, removal into the trash, the account's quota exhausted during the unpacking; one real download from wordpress.org, SKIPPED visibly when the VM cannot reach it ·
 **30** SELinux: enforcing, docroot labels, `semanage` rule lifecycle, site serves, **zero AVC denials** ·
 **40** sandbox: private network/UTS/mount namespaces, seccomp, capability bounding set, read-only `/usr` ·
 **50** `systemctl restart`, `SIGKILL` + auto-restart, a record forced back to `provisioning` is resumed with exactly one `useradd` ·

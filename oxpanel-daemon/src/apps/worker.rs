@@ -498,7 +498,11 @@ fn clear(
 ) -> Res<()> {
     let fd = match open_dir(home, dir) {
         Ok(fd) => fd,
-        Err(r) if r.fault == Fault::NotFound => return Ok(()),
+        // Gone, or swapped for a symlink by the account: nothing of the
+        // installation can be reached through it, and nothing is removed
+        // through it (what was placed before the swap moved with the folder
+        // the account renamed, inside its own home).
+        Err(r) if matches!(r.fault, Fault::NotFound | Fault::OutsideHome) => return Ok(()),
         Err(r) => return Err(r),
     };
     let mut targets: Vec<String> = if let Some(list) = names {

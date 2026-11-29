@@ -418,6 +418,10 @@ features_cascade
 check "the attacks on the features changed nothing outside the tenants (permissions, ACLs, labels)" test "$(snap)" = "$SNAP7"
 features_teardown
 
+# ------------------------------------------------------------------ 16. tier 1, stream A: one-click apps
+source "$A/apps.sh"
+features_apps
+
 # ------------------------------------------------------------------ wrap up
 echo "-- wrap up"
 check "the victim's sites are still fine" victim_ok

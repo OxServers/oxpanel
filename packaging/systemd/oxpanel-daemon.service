@@ -78,6 +78,9 @@ ProtectSystem=strict
 #            policy map) to /var/lib/oxpanel-mail (under /var/lib). /var/spool/postfix: the
 #            filter's milter directory is created there (owned _rspamd:postfix), and postsuper
 #            removes queued messages. Mailbox directories are made and removed as the tenant.
+# One-click apps (0.4.0) need no entry: the cache is /var/lib/oxpanel-apps (under /var/lib);
+#            downloads run in a transient unit as oxpanel-apps (this unit has no network), and
+#            releases are placed, configured and removed by transient units running as the tenant.
 ReadWritePaths=/etc /home /var/lib /var/log/nginx -/var/spool/postfix
 ProtectHome=no
 ProtectKernelTunables=yes
