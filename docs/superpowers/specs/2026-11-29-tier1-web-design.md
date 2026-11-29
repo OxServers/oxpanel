@@ -356,7 +356,7 @@ The rendered server block itself is already covered by `VHOST_CONFIG_DRIFT`
 responses report "N of M" limits. `VirtualHost` 16–19 carries per-site
 counts (redirects, error pages, protected folders, blocked entries) for list
 views; `HostInfo` 48 the limits. Error codes and every field are in
-`2026-11-29-tier1-contract-web.md`. The error-page HTML is not returned by an
+`2026-11-29-tier1-panel-contract.md` (part A). The error-page HTML is not returned by an
 RPC: `GetErrorPages` gives the file's path in the home, which the panel reads
 with `ReadFile` (the file manager's content RPC, `vhost` scope) — no second
 way of reading the account's files.

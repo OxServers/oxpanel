@@ -231,7 +231,7 @@ Port 443 (and 80, for HTTP-01) must be opened in the firewall by the operator; O
 
 ## Web tools
 
-Engine 0.4.0. Per site; reads need `read`, changes `vhost`; a change to a site of a suspended account is refused with `account_suspended`. Every value is allow-listed before it reaches a record or the site's server block; every change is rendered, checked with `nginx -t` and rolled back on refusal. Design: `docs/superpowers/specs/2026-11-29-tier1-web-design.md`; panel contract: `docs/superpowers/specs/2026-11-29-tier1-contract-web.md`.
+Engine 0.4.0. Per site; reads need `read`, changes `vhost`; a change to a site of a suspended account is refused with `account_suspended`. Every value is allow-listed before it reaches a record or the site's server block; every change is rendered, checked with `nginx -t` and rolled back on refusal. Design: `docs/superpowers/specs/2026-11-29-tier1-web-design.md`; panel contract: `docs/superpowers/specs/2026-11-29-tier1-panel-contract.md` (part A).
 
 | Feature | Detail |
 |---|---|
@@ -255,7 +255,7 @@ Engine 0.4.0. Per site; reads need `read`, changes `vhost`; a change to a site o
 
 ## One-click apps (engine 0.4.0)
 
-Design record: `docs/superpowers/specs/2026-11-29-tier1-apps-design.md`; panel contract: `docs/superpowers/specs/2026-11-29-tier1-contract-apps.md`.
+Design record: `docs/superpowers/specs/2026-11-29-tier1-apps-design.md`; panel contract: `docs/superpowers/specs/2026-11-29-tier1-panel-contract.md` (part C).
 
 | Feature | Detail |
 |---|---|

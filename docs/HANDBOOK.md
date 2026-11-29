@@ -2163,6 +2163,22 @@ If the cron job already ran after the upgrade (status says "installed by the
 administrator"), delete it and return to the automatic certificate with
 `sudo oxpanel-panel-setup certificate --automatic`.
 
+**0.3.2 to 0.4.0** adds the six tier 1 tools and changes no existing site by
+itself: every site keeps exactly the Nginx file it had until a customer sets
+one of the web tools (§9.5), and `ConfigureVirtualHost` from an older panel
+keeps them. The package adds two system accounts (`oxpanel-dbbrowser`,
+`oxpanel-apps`), the apps cache `/var/lib/oxpanel-apps` (§9.7), the unit
+`oxpanel-db-browser.service` (inactive) and one SELinux file-context rule; the
+engine creates `/etc/nginx/oxpanel-auth` when the first password-protected
+folder is set. **The database browser is not installed by an upgrade**: a host
+gets phpMyAdmin and its service only from `install.sh --db-browser` (§9.6); a
+plain `install.sh --yes` run neither installs nor removes it. One-click apps
+need php-cli, curl, MariaDB and php-mysqlnd; `host info` says
+`apps_available=false` with the reason until they are there. Panel 0.2.2 keeps
+working against engine 0.4.0 (it does not show the new tools); the acceptance
+rig proves the upgrade (`INSTALL=upgrade`, from 0.3.2) and the old panel
+(`INSTALL=product`).
+
 **Uninstall the engine, keep the tenants:** `sudo ./install.sh --uninstall` (asks first;
 `--yes` to skip the question). It removes the engine package (and the panel package, if
 installed) and what the installer itself added (the fail2ban jail file, the repository
