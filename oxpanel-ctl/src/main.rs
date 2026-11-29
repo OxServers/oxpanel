@@ -100,8 +100,13 @@ enum Cmd {
     /// the queue.
     #[command(subcommand)]
     Mail(mail::MailCmd),
+    /// The database browser (phpMyAdmin with single sign-on): status, and
+    /// an account's sessions.
+    #[command(subcommand)]
+    DbBrowser(db_browser::DbBrowserCmd),
 }
 
+mod db_browser;
 mod dns;
 mod mail;
 
@@ -585,6 +590,7 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Cmd::BackupSchedule(cmd) => essentials::run_schedule(&mut c, cmd).await?,
         Cmd::Dns(cmd) => dns::run_dns(&mut c, cmd).await?,
         Cmd::Mail(cmd) => mail::run_mail(&mut c, cmd).await?,
+        Cmd::DbBrowser(cmd) => db_browser::run_db_browser(&mut c, cmd).await?,
     })
 }
 
@@ -1246,6 +1252,9 @@ fn print_host_extras(i: &pb::HostInfo) {
         say!("login_banning_detail={}", b.detail);
     }
     say!("host_certificates={}", i.host_certificates.len());
+    if let Some(b) = &i.db_browser {
+        db_browser::print_info(b);
+    }
 }
 
 /// One host certificate, as `key=value` lines.

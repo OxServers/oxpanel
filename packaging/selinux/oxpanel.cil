@@ -118,3 +118,9 @@
 (portcon udp 5336 (system_u object_r dns_port_t ((s0) (s0))))
 (portcon tcp 5336 (system_u object_r dns_port_t ((s0) (s0))))
 
+
+; The database browser (phpMyAdmin, oxpanel-db-browser.service): its PHP-FPM
+; master runs in oxpanel_app_t like Roundcube's (the entrypoint rule above);
+; its socket directory is labelled like theirs, so Nginx may connect through
+; the existing httpd_t → oxpanel_app_t rule and nothing new is needed.
+(filecon "/var/run/oxpanel-db-browser(/.*)?" any (system_u object_r httpd_var_run_t ((s0) (s0))))

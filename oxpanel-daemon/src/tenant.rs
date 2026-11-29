@@ -369,6 +369,9 @@ impl TenantService {
                 // The keys file goes away, the password hash is locked and
                 // running sessions are ended.
                 sftp::suspend_access(&self.ctx, &rec).await?;
+                // Database-browser sessions end (their temporary database
+                // accounts are dropped) before the account's own are locked.
+                crate::db_browser::end_tenant_sessions(&self.ctx, &name).await?;
                 // Last: nothing of the tenant's is running that could
                 // reconnect; its database accounts are locked and their
                 // sessions ended.
@@ -534,6 +537,8 @@ impl TenantService {
         // timers stop, a running one is ended; userdel refuses an account
         // with running processes).
         crate::task::remove_all(&self.ctx, &rec.username).await?;
+        // Database-browser sessions: their temporary database accounts go.
+        crate::db_browser::end_tenant_sessions(&self.ctx, &name).await?;
         // Then SFTP: the home must not be removed while it is still mounted
         // into the chroot directory, and userdel refuses an account that has
         // running sessions (`remove_access` ends them). The password and the
@@ -601,6 +606,8 @@ impl TenantService {
         crate::php::set_running(&self.ctx, &rec, false).await?;
         crate::app::set_running_all(&self.ctx, &rec, false).await?;
         crate::task::remove_all(&self.ctx, &rec.username).await?;
+        // Database-browser sessions end before the databases go.
+        crate::db_browser::end_tenant_sessions(&self.ctx, name).await?;
         // Email: mail domains, DKIM keys, autoresponders and the webmail
         // names' certificates (the mail itself goes with the home), before the
         // sites (whose names the webmail servers sit beside in Nginx) and the

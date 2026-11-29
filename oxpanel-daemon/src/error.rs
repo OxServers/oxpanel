@@ -24,6 +24,11 @@ pub enum Error {
     #[error("{}: {detail}", code.as_str())]
     Mail { code: MailCode, detail: String },
 
+    /// A database-browser request that cannot be done; the message starts
+    /// with the code (see [`DbBrowserCode`]).
+    #[error("{}: {detail}", code.as_str())]
+    DbBrowser { code: DbBrowserCode, detail: String },
+
     /// A request field failed validation. Safe to return verbatim.
     #[error("invalid {field}: {reason}")]
     InvalidInput { field: &'static str, reason: String },
@@ -365,6 +370,7 @@ impl Error {
                 | Self::TenantHasDnsZones(_)
                 | Self::Mail { .. }
                 | Self::TenantHasMailDomains(_)
+                | Self::DbBrowser { .. }
         )
     }
 }
@@ -435,6 +441,7 @@ impl From<Error> for Status {
             | Error::TaskLimitReached { .. }
             | Error::BackupNoSpace { .. } => Status::resource_exhausted(message),
             Error::Mail { code, .. } => code.status(message),
+            Error::DbBrowser { code, .. } => code.status(message),
             Error::Unauthorised => Status::permission_denied(message),
             Error::FileRefused { fault, .. } => file_status(fault, message),
             Error::CommandTimeout { .. } => Status::deadline_exceeded(message),
@@ -525,6 +532,68 @@ impl Error {
     }
 }
 
+/// The stable codes of database-browser refusals: the first word of the
+/// message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DbBrowserCode {
+    /// The component is off, not installed, its name taken by something
+    /// else, or it is waiting for its certificate.
+    Unavailable,
+    /// MariaDB is not installed, not running or does not let root in.
+    DatabaseServerUnavailable,
+    /// The account has no database to browse.
+    NoDatabases,
+    /// The account is suspended.
+    AccountSuspended,
+    /// The account has as many live sessions as it may.
+    SessionLimitReached,
+    /// No such session of the account.
+    SessionNotFound,
+}
+
+impl DbBrowserCode {
+    pub const ALL: [Self; 6] = [
+        Self::Unavailable,
+        Self::DatabaseServerUnavailable,
+        Self::NoDatabases,
+        Self::AccountSuspended,
+        Self::SessionLimitReached,
+        Self::SessionNotFound,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unavailable => "db_browser_unavailable",
+            Self::DatabaseServerUnavailable => "database_server_unavailable",
+            Self::NoDatabases => "no_databases",
+            Self::AccountSuspended => "account_suspended",
+            Self::SessionLimitReached => "session_limit_reached",
+            Self::SessionNotFound => "session_not_found",
+        }
+    }
+
+    pub fn status(self, message: String) -> Status {
+        match self {
+            Self::Unavailable
+            | Self::DatabaseServerUnavailable
+            | Self::NoDatabases
+            | Self::AccountSuspended => Status::failed_precondition(message),
+            Self::SessionLimitReached => Status::resource_exhausted(message),
+            Self::SessionNotFound => Status::not_found(message),
+        }
+    }
+}
+
+impl Error {
+    /// A database-browser refusal with its stable code.
+    pub fn db_browser(code: DbBrowserCode, detail: impl Into<String>) -> Self {
+        Self::DbBrowser {
+            code,
+            detail: detail.into(),
+        }
+    }
+}
+
 /// The status of a file-manager refusal.
 fn file_status(fault: crate::files_worker::Fault, message: String) -> Status {
     use crate::files_worker::Fault;
@@ -567,6 +636,30 @@ mod tests {
         assert_eq!(s.code(), Code::Internal);
         assert!(!s.message().contains("secret"));
         assert!(!s.message().contains("disk"));
+    }
+
+    #[test]
+    fn db_browser_codes_prefix_the_message_and_map_to_their_status() {
+        let expected = [
+            ("db_browser_unavailable", Code::FailedPrecondition),
+            ("database_server_unavailable", Code::FailedPrecondition),
+            ("no_databases", Code::FailedPrecondition),
+            ("account_suspended", Code::FailedPrecondition),
+            ("session_limit_reached", Code::ResourceExhausted),
+            ("session_not_found", Code::NotFound),
+        ];
+        assert_eq!(DbBrowserCode::ALL.len(), expected.len());
+        for (code, (text, status)) in DbBrowserCode::ALL.into_iter().zip(expected) {
+            assert_eq!(code.as_str(), text);
+            let s: Status = Error::db_browser(code, "detail").into();
+            assert_eq!(s.code(), status, "{text}");
+            assert_eq!(s.message(), format!("{text}: detail"));
+        }
+        // The same string as email's refusal of a suspended account.
+        assert_eq!(
+            DbBrowserCode::AccountSuspended.as_str(),
+            MailCode::AccountSuspended.as_str()
+        );
     }
 
     #[test]

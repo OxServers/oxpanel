@@ -35,6 +35,8 @@
 //! - [`mail`]     — email: mail domains, mailboxes, forwarders and
 //!   autoresponders on Postfix, Dovecot and Rspamd, the policy service that
 //!   counts and limits sending, and the webmail.
+//! - [`db_browser`] — phpMyAdmin for the accounts, signed in by the engine
+//!   with a temporary database account per session.
 //! - [`host`]     — host information and record ↔ OS reconciliation.
 //! - [`auth`]     — peer-credential gate for the UNIX socket.
 //! - [`server`]   — gRPC ↔ domain mapping.
@@ -59,6 +61,7 @@ pub mod backup_schedule;
 pub mod config;
 pub mod ctx;
 pub mod db;
+pub mod db_browser;
 pub mod dns;
 pub mod error;
 pub mod files;

@@ -207,6 +207,9 @@ fn foreign_reach<'a>(
         .db_privs
         .iter()
         .filter(|(grantee, _)| !managed.contains(*grantee))
+        // The database browser's temporary accounts (of the same account
+        // only) are checked by `db_browser::drifts`.
+        .filter(|(grantee, _)| !crate::db_browser::is_temp_grantee(grantee))
         .find_map(|(grantee, patterns)| {
             patterns
                 .keys()
@@ -859,7 +862,7 @@ fn check_unrecorded(
     }
     let managed = managed_accounts(users);
     for (grantee, patterns) in &server.db_privs {
-        if managed.contains(grantee) {
+        if managed.contains(grantee) || crate::db_browser::is_temp_grantee(grantee) {
             continue;
         }
         for pattern in patterns.keys() {

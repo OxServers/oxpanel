@@ -22,6 +22,7 @@ if [ "${SKIP_INSTALL:-0}" != 1 ]; then
   install -Dm0644 /work/packaging/systemd/oxpanel-mail-policy.service /etc/systemd/system/oxpanel-mail-policy.service
   install -Dm0644 /work/packaging/systemd/oxpanel-webmail.service /etc/systemd/system/oxpanel-webmail.service
   install -Dm0644 /work/packaging/systemd/oxpanel-mail-resolver.service /etc/systemd/system/oxpanel-mail-resolver.service
+  install -Dm0644 /work/packaging/systemd/oxpanel-db-browser.service /etc/systemd/system/oxpanel-db-browser.service
   if [ -d /etc/php.d ]; then install -Dm0644 /work/packaging/php.d/90-oxpanel-mail.ini /etc/php.d/90-oxpanel-mail.ini; fi
   install -Dm0644 /work/packaging/sysusers.d/oxpanel.conf /usr/lib/sysusers.d/oxpanel.conf
   install -Dm0644 /work/packaging/tmpfiles.d/oxpanel.conf /usr/lib/tmpfiles.d/oxpanel.conf
@@ -2910,6 +2911,114 @@ if [ -x /usr/sbin/postfix ] && [ -x /usr/sbin/dovecot ] && [ -x /usr/bin/rspamd 
   if [ "$mail_was_on" = 0 ]; then check "email off again" grep -q '^enabled=false ' <(oxpanel-ctl mail host); fi
 else
   echo "skip - Postfix, Dovecot or Rspamd not installed"
+fi
+
+echo "== database browser (phpMyAdmin with single sign-on)"
+if [ -f /usr/share/phpMyAdmin/index.php ] && [ -x /usr/sbin/php-fpm ] && [ -x /usr/bin/mariadb ] && systemctl cat mariadb.service >/dev/null 2>&1; then
+  DBC="$(cd "$(dirname "$0")" && pwd)/db-browser-client.py"; [ -f "$DBC" ] || DBC=/work/tests-integration/db-browser-client.py
+  dbc() { python3 "$DBC" "$@"; }
+  rootsql() { mariadb --no-defaults --user=root --batch --raw --skip-column-names -e "$1"; }
+  export -f rootsql
+  eventually() { local n="$1"; shift; for _ in $(seq 1 "$n"); do "$@" >/dev/null 2>&1 && return 0; sleep 0.5; done; "$@"; }
+  systemctl -q is-active mariadb || systemctl start mariadb
+  DBN=db.oxit.example; BASE="https://$DBN"; DBD=/root/dbb-test; rm -rf "$DBD"; mkdir -p "$DBD"
+  HC=/etc/pki/oxpanel-host; CRT=$HC/db-browser.crt; KEY=$HC/db-browser.key
+  cp -p /etc/oxpanel/daemon.env "$DBD/daemon.env.bak"
+  check "the database browser is off by default" grep -q '^db_browser=false ' <(oxpanel-ctl db-browser status)
+  check "opening is refused while it is off (db_browser_unavailable)" grep -q '^.*db_browser_unavailable: .*install.sh --db-browser' <(oxpanel-ctl db-browser open --tenant dbbnone 2>&1 || true)
+  check "--check-config refuses it without a name" bash -c 'OXPANEL_DB_BROWSER=true /usr/sbin/oxpanel-daemon --check-config 2>&1 | grep -q OXPANEL_DB_BROWSER_NAME'
+  printf 'OXPANEL_DB_BROWSER=true\nOXPANEL_DB_BROWSER_NAME=%s\n' "$DBN" >> /etc/oxpanel/daemon.env
+  systemctl restart oxpanel-daemon
+  check "its PHP-FPM runs (enabled and started by the daemon)" eventually 60 systemctl -q is-active oxpanel-db-browser
+  check "as its own account, with no other group than apache" bash -c 'test "$(ps -o user= -C php-fpm | sort -u | grep -c oxpanel-dbbrowser)" -ge 1 && id -nG oxpanel-dbbrowser | grep -qx oxpanel-dbbrowser'
+  check "the socket is reachable by the web server only" bash -c 'getfacl -p /run/oxpanel-db-browser/php.sock 2>/dev/null | grep -q "^user:nginx:rw" && ! setpriv --reuid=nobody --regid=nobody --clear-groups -- test -w /run/oxpanel-db-browser/php.sock'
+  check "phpMyAdmin's configuration is the engine's: signon only, root:oxpanel-dbbrowser 0640" bash -c 'test "$(stat -c "%U:%G %a" /etc/phpMyAdmin/config.inc.php)" = "root:oxpanel-dbbrowser 640" && grep -q "'"'"'auth_type'"'"'\] = '"'"'signon'"'"'" /etc/phpMyAdmin/config.inc.php && ! grep -q cookie /etc/phpMyAdmin/config.inc.php'
+  check "the package's own configuration is kept once" test -f /etc/phpMyAdmin/config.inc.php.oxpanel-orig
+  check "the package's location in the default server is emptied" bash -c '! grep -q location /etc/nginx/default.d/phpMyAdmin.conf'
+  check "the host-certificate registration is the engine's" bash -c 'grep -qx "name=$0" /etc/oxpanel/host-certificates.d/db-browser.conf && grep -qx challenges=engine /etc/oxpanel/host-certificates.d/db-browser.conf' "$DBN"
+  check "tickets: root:oxpanel-dbbrowser 0730 (claimable, not listable)" test "$(stat -c '%U:%G %a' /var/lib/oxpanel-db-browser/tickets)" = "root:oxpanel-dbbrowser 730"
+  check "port 80 answers 503 until the certificate exists" test "$(code_of "$DBN" /)" = 503
+  check "the challenge server is not rendered twice" bash -c '! grep -q "server_name $0;" /etc/nginx/conf.d/oxpanel-host-certificates.conf 2>/dev/null' "$DBN"
+  check "status: waiting for its certificate" grep -q '^db_browser_reason=waiting for its certificate' <(oxpanel-ctl db-browser status)
+  check "opening is refused meanwhile" grep -q 'db_browser_unavailable: waiting for its certificate' <(oxpanel-ctl db-browser open --tenant dbbnone 2>&1 || true)
+  # A certificate where the host-certificate sweep puts it (the acceptance
+  # VM obtains a real one from a test authority).
+  openssl req -x509 -newkey rsa:2048 -nodes -days 90 -subj "/CN=$DBN" -addext "subjectAltName=DNS:$DBN" -keyout "$KEY" -out "$CRT" 2>/dev/null
+  chmod 0600 "$KEY"; chmod 0644 "$CRT"
+  grep -q " $DBN\$" /etc/hosts || echo "127.0.0.1 $DBN" >> /etc/hosts
+  export DBB_CAFILE="$CRT"
+  systemctl restart oxpanel-daemon
+  check "with the certificate: HTTP redirects to HTTPS" eventually 20 bash -c 'test "$(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" -H "Host: $0" http://127.0.0.1/x)" = "301 https://$0/x"' "$DBN"
+  check "available" grep -q '^db_browser=true available=true host_name=db.oxit.example certificate_ready=true ' <(oxpanel-ctl db-browser status)
+  hdrs="$(curl -s -D - -o /dev/null --cacert "$CRT" "$BASE/index.php")"
+  check "HTTPS: HSTS, no framing, nosniff, no referrer" bash -c 'grep -qi "^strict-transport-security: max-age=31536000" <<<"$0" && grep -qi "^x-frame-options: DENY" <<<"$0" && grep -qi "^x-content-type-options: nosniff" <<<"$0" && grep -qi "^referrer-policy: no-referrer" <<<"$0" && ! grep -qi "^x-powered-by" <<<"$0"' "$hdrs"
+  for p in /setup/ /setup/index.php /show_config_errors.php /libraries/config.default.php /vendor/autoload.php /templates/ /doc/ /.git/ /js/vendor/../../setup/index.php; do
+    c="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$CRT" --path-as-is "$BASE$p")"
+    check "$p is not served ($c)" bash -c 'case "$0" in 403|404|400) exit 0;; *) exit 1;; esac' "$c"
+  done
+  check "the package's /phpMyAdmin/ is not served by the default server" bash -c '! curl -s -H "Host: localhost" http://127.0.0.1/phpMyAdmin/ | grep -qi phpmyadmin'
+  check "phpMyAdmin without a session sends to the sign-on page" bash -c '! python3 "$0" status "$1" "$2/none.jar"' "$DBC" "$BASE" "$DBD"
+
+  oxpanel-ctl tenant create dbba >/dev/null; oxpanel-ctl tenant create dbbb >/dev/null
+  for d in dbba_one dbba_two; do oxpanel-ctl db create "$d" --tenant dbba >/dev/null; done
+  oxpanel-ctl db create dbbb_one --tenant dbbb >/dev/null
+  rootsql 'CREATE TABLE dbba_one.notes (id INT PRIMARY KEY, body VARCHAR(40)); INSERT INTO dbba_one.notes VALUES (1, "alpha-note"); CREATE TABLE dbbb_one.secret (s VARCHAR(40)); INSERT INTO dbbb_one.secret VALUES ("bravo-secret");'
+  check "an account without databases is refused (no_databases)" bash -c 'oxpanel-ctl tenant create dbbc >/dev/null && oxpanel-ctl db-browser open --tenant dbbc 2>&1 | grep -q no_databases'
+  oxpanel-ctl tenant delete dbbc --remove-home >/dev/null
+  out="$(oxpanel-ctl db-browser open --tenant dbba)"
+  TOKEN="$(sed -n 's/^token=//p' <<<"$out")"; URL="$(sed -n 's/^url=//p' <<<"$out")"; SID="$(sed -n 's/^session=\([0-9a-f]*\) .*/\1/p' <<<"$out")"
+  check "a session: URL, a 43-character token, its databases" bash -c 'test "$0" = "https://db.oxit.example/oxpanel-signon.php" && test ${#1} = 43 && grep -q "databases=dbba_one,dbba_two$" <<<"$2"' "$URL" "$TOKEN" "$out"
+  ACC="oxpanel_dbb_$SID"
+  check "its temporary account: local, 10 connections, no global privilege" bash -c 'test "$(rootsql "SELECT Host, max_user_connections FROM mysql.user WHERE User='"'"'$0'"'"'")" = "localhost	10" && test "$(rootsql "SELECT COUNT(*) FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = \"'"'"'$0'"'"'@'"'"'localhost'"'"'\" AND PRIVILEGE_TYPE <> '"'"'USAGE'"'"'")" = 0' "$ACC"
+  check "granted exactly the account's databases, escaped" bash -c 'g="$(rootsql "SHOW GRANTS FOR '"'"'$0'"'"'@'"'"'localhost'"'"'")"; grep -qF "ON \`dbba\\_one\`.*" <<<"$g" && grep -qF "ON \`dbba\\_two\`.*" <<<"$g" && ! grep -q dbbb <<<"$g" && ! grep -qE "GRANT OPTION|FILE|SUPER|PROCESS|ALL PRIVILEGES" <<<"$g"' "$ACC"
+  check "the token and the password never reach the journal" bash -c '! journalctl -u oxpanel-daemon --no-pager | grep -qF "$0"' "$TOKEN"
+  check "the issuance is logged (account, temporary account, expiry)" bash -c 'journalctl -u oxpanel-daemon --no-pager | grep "database browser session opened" | grep -q "$0"' "$ACC"
+  check "signing on with the token opens phpMyAdmin" dbc signon "$URL" "$TOKEN" "$DBD/a.jar"
+  check "the token cannot be used again" bash -c '! python3 "$0" signon "$1" "$2" "$3/replay.jar" && curl -s --cacert "$4" --data-urlencode "token=$2" "$1" | grep -q "already used or has expired"' "$DBC" "$URL" "$TOKEN" "$DBD" "$CRT"
+  check "a token in the URL is not accepted (POST only)" bash -c 'curl -s --cacert "$0" "$1?token=$2" | grep -q "session has ended"' "$CRT" "$URL" "$TOKEN"
+  check "phpMyAdmin shows exactly the account's databases" test "$(dbc databases "$BASE" "$DBD/a.jar" | tr '\n' ' ')" = "dbba_one dbba_two "
+  check "a query on its own table works" bash -c 'python3 "$0" sql "$1" "$2/a.jar" dbba_one "SELECT body FROM notes" | grep -q alpha-note' "$DBC" "$BASE" "$DBD"
+  check_not "another account's database is refused" bash -c 'python3 "$0" sql "$1" "$2/a.jar" dbba_one "SELECT s FROM dbbb_one.secret" | grep -q bravo-secret' "$DBC" "$BASE" "$DBD"
+  check_not "mysql.user is refused" bash -c 'python3 "$0" sql "$1" "$2/a.jar" dbba_one "SELECT User FROM mysql.user" | grep -q root' "$DBC" "$BASE" "$DBD"
+  check_not "LOAD_FILE reads nothing" bash -c 'python3 "$0" sql "$1" "$2/a.jar" dbba_one "SELECT LOAD_FILE('"'"'/etc/passwd'"'"') AS f" | grep -q "root:x"' "$DBC" "$BASE" "$DBD"
+  check_not "SELECT … INTO OUTFILE is refused" python3 "$DBC" sql "$BASE" "$DBD/a.jar" dbba_one "SELECT body FROM notes INTO OUTFILE '/tmp/dbb-out.txt'"
+  check "nothing was written" test ! -e /tmp/dbb-out.txt
+  check_not "LOAD DATA LOCAL INFILE is refused" python3 "$DBC" sql "$BASE" "$DBD/a.jar" dbba_one "LOAD DATA LOCAL INFILE '/etc/passwd' INTO TABLE notes"
+  check_not "GRANT is refused" python3 "$DBC" sql "$BASE" "$DBD/a.jar" dbba_one "GRANT SELECT ON dbbb_one.* TO '$ACC'@'localhost'"
+  check_not "CREATE USER is refused" python3 "$DBC" sql "$BASE" "$DBD/a.jar" dbba_one "CREATE USER 'evil'@'localhost' IDENTIFIED BY 'x'"
+  check "no session drift" bash -c '! oxpanel-ctl host reconcile | grep -qi "DB_BROWSER"'
+  check "listed with its claim" grep -q "^session=$SID tenant=dbba .* claimed=true " <(oxpanel-ctl db-browser sessions --tenant dbba)
+  check "closing ends it" grep -q '^closed=1$' <(oxpanel-ctl db-browser close --tenant dbba)
+  check "its account is gone" test -z "$(rootsql "SELECT User FROM mysql.user WHERE User LIKE 'oxpanel\\_dbb\\_%'")"
+  check_not "and phpMyAdmin no longer signs it in" dbc status "$BASE" "$DBD/a.jar"
+  # Suspension ends a session; expiry ends one (the record made old, the daemon restarted).
+  out="$(oxpanel-ctl db-browser open --tenant dbba)"; T2="$(sed -n 's/^token=//p' <<<"$out")"
+  dbc signon "$URL" "$T2" "$DBD/b.jar" >/dev/null
+  oxpanel-ctl tenant suspend dbba >/dev/null
+  check "suspending the account ends its session" bash -c 'test -z "$(oxpanel-ctl db-browser sessions --tenant dbba | grep ^session=)" && test -z "$(rootsql "SELECT User FROM mysql.user WHERE User LIKE '"'"'oxpanel\\_dbb\\_%'"'"'")"'
+  check_not "the suspended account's browser session is gone" dbc status "$BASE" "$DBD/b.jar"
+  check "a suspended account cannot open (account_suspended)" grep -q 'account_suspended' <(oxpanel-ctl db-browser open --tenant dbba 2>&1 || true)
+  oxpanel-ctl tenant resume dbba >/dev/null
+  out="$(oxpanel-ctl db-browser open --tenant dbba)"; S3="$(sed -n 's/^session=\([0-9a-f]*\) .*/\1/p' <<<"$out")"
+  REC="/var/lib/oxpanel/db-browser/sessions/$S3.json"
+  python3 -c 'import json,sys; p=sys.argv[1]; r=json.load(open(p)); r["expires_at_unix"]=1; json.dump(r, open(p,"w"))' "$REC"
+  systemctl restart oxpanel-daemon
+  check "an expired session is ended (start-up sweep)" eventually 30 test ! -e "$REC"
+  check "its account is gone too" test -z "$(rootsql "SELECT User FROM mysql.user WHERE User = 'oxpanel_dbb_$S3'")"
+  check "a site cannot take the browser's name" bash -c 'oxpanel-ctl vhost set "$0" --tenant dbba 2>&1 | grep -q "database browser"' "$DBN"
+  check "no drift" grep -q '^drifts=0$' <(oxpanel-ctl host reconcile)
+  # Back as it was.
+  for t in dbba dbbb; do timeout 300 oxpanel-ctl tenant delete "$t" --cascade --confirm "$t" --wait >/dev/null 2>&1 || true; done
+  check "the accounts are gone" bash -c '! id dbba 2>/dev/null && ! id dbbb 2>/dev/null'
+  cp -p "$DBD/daemon.env.bak" /etc/oxpanel/daemon.env
+  systemctl restart oxpanel-daemon
+  check "switched off: its server, registration, certificate and service are gone" eventually 20 bash -c 'test ! -e /etc/nginx/conf.d/oxpanel-db-browser.conf && test ! -e /etc/oxpanel/host-certificates.d/db-browser.conf && test ! -e "$0" && ! systemctl -q is-active oxpanel-db-browser' "$CRT"
+  check "phpMyAdmin's configuration stays signon-only" grep -q "'signon'" /etc/phpMyAdmin/config.inc.php
+  sed -i "/ $DBN\$/d" /etc/hosts
+  check "nginx -t passes" nginx -t
+  check "no drift after the database browser" grep -q '^drifts=0$' <(oxpanel-ctl host reconcile)
+else
+  echo "skip - phpMyAdmin, PHP-FPM or MariaDB not installed"
 fi
 
 echo "== teardown"
