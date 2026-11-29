@@ -167,15 +167,28 @@ pub async fn remove_file(
 ) -> Result<bool> {
     let path = tenant.home.join(rel_file(domain, code));
     let existed = path.symlink_metadata().is_ok();
-    ctx.sys
-        .run_ok(
+    remove_as_account(ctx, tenant, &path, "-f").await?;
+    Ok(existed)
+}
+
+/// `rm` as the account. The files are the account's own, in its home; if it
+/// arranged them so that it cannot remove them itself (a directory without
+/// write permission), they stay as its own business — a failure here must
+/// never make a page impossible to reset or a site impossible to remove.
+async fn remove_as_account(ctx: &Ctx, tenant: &TenantRecord, path: &Path, flags: &str) -> Result<()> {
+    let out = ctx
+        .sys
+        .run(
             CommandSpec::new(bin::RM, ctx.config.command_timeout)
-                .args(["-f", "--"])
-                .arg(&path)
+                .args([flags, "--"])
+                .arg(path)
                 .as_user(tenant.uid, tenant.gid),
         )
         .await?;
-    Ok(existed)
+    if !out.success() {
+        tracing::warn!(path = %path.display(), stderr = %out.stderr_lossy().trim(), "an error page could not be removed as the account; left in its home");
+    }
+    Ok(())
 }
 
 /// The site is gone: its directory goes (as the account) and so does its
@@ -189,14 +202,7 @@ pub async fn remove_site(
     let d = dir(&tenant.home, domain);
     let exists = d.symlink_metadata().is_ok();
     if exists {
-        ctx.sys
-            .run_ok(
-                CommandSpec::new(bin::RM, ctx.config.command_timeout)
-                    .args(["-rf", "--"])
-                    .arg(&d)
-                    .as_user(tenant.uid, tenant.gid),
-            )
-            .await?;
+        remove_as_account(ctx, tenant, &d, "-rf").await?;
     }
     if ctx.selinux && (had_pages || exists) {
         crate::vhost::VHostService::new(ctx.clone())

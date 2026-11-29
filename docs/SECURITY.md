@@ -295,6 +295,48 @@ What stops each attempt (tests: `run-inside.sh` "email", acceptance phase
   nothing writable); they connect to one configured public mail server
   (`OXPANEL_MAIL_PORT25_CHECK`, `off` to never do so) and send nothing.
 
+### 3.6 Web tools (redirects, error pages, protected folders, IP blocker)
+
+Engine 0.4.0 (`docs/superpowers/specs/2026-11-29-tier1-web-design.md`)
+puts customer-chosen values into the site's server block and adds two
+customer-visible stores (password files, error pages). What stops each
+attempt (tests: `src/webtools/tests.rs`, `tests/tier1_properties.rs`,
+`tests/crash_safety_tier1.rs`, `run-inside.sh` "tier 1 web tools",
+acceptance phase 22, phase 80 section 17):
+
+- **Configuration injection.** Every value is allow-listed before it is
+  stored and parsed again before it is rendered: paths are segments of
+  `[A-Za-z0-9._~-]`, targets exclude whitespace, controls, quotes,
+  backslash, `$`, `;`, braces and the backtick and are rendered inside
+  double quotes, realms are printable ASCII without those, user names
+  exclude `:`, IP entries are parsed into addresses. Notes are never
+  rendered. A property test renders arbitrary record contents and checks the
+  structure of the result (directives, quoting, variables).
+- **Getting round a password.** Nginx's `return` runs before its access
+  checks, so a redirect inside a protected folder would answer without asking:
+  redirects may not overlap protected folders. A folder's location is a
+  `^~` prefix with the site's own handlers nested inside, so PHP, static
+  files and the application are only reached after the check; the URL is
+  normalised (percent-escapes, dot segments, merged slashes) before a location
+  is chosen.
+- **Reading the hashes.** `root:nginx 0640` in `root:nginx 2750`
+  directories, `httpd_config_t`; no account is in group `nginx`. The records
+  are root-only; a backup's `records.json` has the hashes blanked.
+- **Getting round the IP blocker.** The check runs in the server rewrite
+  phase, before any location — redirects and protected folders included; the
+  address is the TCP peer (no forwarded headers are trusted anywhere);
+  only the ACME path and the internal error-page location are exempt, both on
+  the normalised URI.
+- **Error pages as a window onto other files.** Pages are written as the
+  account (no symlink followed, `openat2` beneath the home) and served only
+  from an `internal` location with `disable_symlinks on`; hard links to files
+  the account does not own are refused by the kernel
+  (`fs.protected_hardlinks=1`). Reset and site removal delete the files as
+  the account.
+- **Response splitting through a redirect.** The kept rest of the path is
+  taken from the raw request URI (still percent-encoded), never from the
+  decoded one.
+
 ## 4. What the tests prove, by layer
 
 | Layer | Where | Runs in |
@@ -418,6 +460,19 @@ Stated plainly, in order of how much they matter.
 19. **Email: webmail and the policy service run in `oxpanel_app_t`.** Like
     tenant applications, they are confined by their own accounts and
     systemd sandboxes, not by a dedicated SELinux policy.
+
+20. **Web tools: Basic authentication.** A protected folder's password
+    crosses the network readable on a site without HTTPS, and there is no
+    lockout after wrong passwords (fail2ban has no jail for it). Nginx
+    verifies bcrypt on every request with credentials (cost 8, ~12 ms of a
+    worker), so a client that knows a valid user name can make the web
+    server spend CPU; without a valid name Nginx does not hash at all.
+21. **Web tools: what a folder protects.** The URL path Nginx serves. An
+    application that serves the same content under another URL (a front
+    controller's routes, a case-insensitive router) is not protected by it.
+22. **Web tools: the IP blocker sees the TCP peer.** Behind a proxy or CDN it
+    blocks the proxy, not the visitor; it is not a firewall (the connection
+    is accepted and answered with 403).
 
 ## 6. Defects found by the testing work
 

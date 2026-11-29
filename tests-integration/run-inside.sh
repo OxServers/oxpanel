@@ -1514,6 +1514,14 @@ check "the fake host reports the dry-run flag" grep -q ' dry_run=true' <(dry oxp
 check "email works in the dry run: a mail domain" grep -q '^created=true' <(dry oxpanel-ctl mail domain-set dry.test --tenant dryt)
 check "and a mailbox" grep -q '^created=true' <(echo 'Lantern-Pass-9182' | dry oxpanel-ctl mail mailbox-set info@dry.test --tenant dryt --password)
 check "and its listing" grep -q '^mailbox=info@dry.test ' <(dry oxpanel-ctl mail mailbox-list dry.test --tenant dryt)
+check "web tools in the dry run: a redirect" grep -q '^redirects=1 of 100 changed=true' <(dry oxpanel-ctl web redirects-set dry.test --rule "exact /a https://x.example/")
+check "a protected folder" grep -q '^folder path=/m enabled=true' <(dry oxpanel-ctl web folder-set dry.test /m)
+check "and its user" grep -q 'users=ann ' <(echo 'Dry-Run-Pass-1' | dry oxpanel-ctl web folder-user-set dry.test /m ann)
+echo '<p>x</p>' > /tmp/oxpanel-dry-page.html; chmod 644 /tmp/oxpanel-dry-page.html
+check "an error page" grep -q 'present=true' <(dry oxpanel-ctl web error-page-set dry.test 404 --file /tmp/oxpanel-dry-page.html)
+rm -f /tmp/oxpanel-dry-page.html
+check "an IP blocklist" grep -q '^blocked=1 of 500' <(dry oxpanel-ctl web ip-block-set dry.test --entry 192.0.2.0/24)
+check "the dry run's password files stay below its directory" bash -c "ls '$DRY'/nginx/oxpanel-auth/dry.test/*.htpasswd >/dev/null && test ! -e /etc/nginx/oxpanel-auth/dry.test"
 check "the dry run's mail files stay below its state directory" bash -c "test -f '$DRY/state/dry-run-mail/postfix/main.cf' && ! grep -q dry.test /etc/postfix/oxpanel/* 2>/dev/null"
 check "the records are written under the dry-run state directory" test -f "$DRY/state/tenants/dryt.json"
 check_not "no real account was created" id dryt
@@ -2911,6 +2919,111 @@ if [ -x /usr/sbin/postfix ] && [ -x /usr/sbin/dovecot ] && [ -x /usr/bin/rspamd 
 else
   echo "skip - Postfix, Dovecot or Rspamd not installed"
 fi
+
+echo "== tier 1 web tools: redirects, error pages, protected folders, IP blocker"
+# Everything for real through Nginx (and PHP-FPM when installed): the
+# answers, the files and their owners, suspension, removal.
+WT=wt.oxtest
+wt_code() { curl -s -o /dev/null -w '%{http_code}' -H "Host: $WT" "$@"; }
+wt_loc() { curl -s -o /dev/null -w '%{redirect_url}' -H "Host: $WT" "$@"; }
+wt_eventually() { local want="$1" i; shift; for i in $(seq 1 50); do [ "$(wt_code "$@")" = "$want" ] && return 0; sleep 0.1; done; wt_code "$@"; return 1; }
+oxpanel-ctl tenant create webt >/dev/null
+oxpanel-ctl tenant create webu >/dev/null
+wt_php=
+if [ -x /usr/sbin/php-fpm ]; then wt_php=--php; fi
+check "a site for the web tools" grep -q '^changed=true' <(oxpanel-ctl vhost set "$WT" --tenant webt --alias www.$WT $wt_php)
+as_user webt sh -c "mkdir -p /home/webt/public_html/members && echo home > /home/webt/public_html/index.html && echo secret > /home/webt/public_html/members/s.html"
+if [ -n "$wt_php" ]; then as_user webt sh -c "echo '<?php echo \"php-\".PHP_VERSION_ID;' > /home/webt/public_html/members/p.php"; fi
+
+echo "-- redirects"
+check "redirects are set" grep -q '^redirects=3 of 100 changed=true' <(oxpanel-ctl web redirects-set "$WT" --rule "exact /old.html https://new.example/page" --rule "prefix /blog /news/ 308 keep-path keep-query" --rule "exact /q /x 302 keep-query")
+check "an exact redirect answers 301 with its Location" bash -c "[ \"\$(wt_code http://127.0.0.1/old.html)\" = 301 ] && [ \"\$(wt_loc http://127.0.0.1/old.html)\" = https://new.example/page ]"
+check "a prefix redirect keeps the rest of the path and the query (308)" bash -c "[ \"\$(wt_code 'http://127.0.0.1/blog/2024/x?a=1')\" = 308 ] && [ \"\$(wt_loc 'http://127.0.0.1/blog/2024/x?a=1')\" = 'http://$WT/news/2024/x?a=1' ]"
+check "the prefix itself is redirected too" test "$(wt_loc http://127.0.0.1/blog)" = "http://$WT/news/"
+check "through the alias the same rules apply" test "$(curl -s -o /dev/null -w '%{redirect_url}' -H "Host: www.$WT" http://127.0.0.1/q?z=9)" = "http://www.$WT/x?z=9"
+check "a decoded CR LF never reaches the Location header" bash -c "! curl -s -D - -o /dev/null -H 'Host: $WT' --path-as-is 'http://127.0.0.1/blog/a%0d%0aSet-Cookie:%20x=1' | grep -qi '^set-cookie'"
+check "a PHP file under a redirected prefix is redirected, not run" test "$(wt_code http://127.0.0.1/blog/x.php)" = 308
+check "a loop is refused (redirect_loop)" grep -q redirect_loop <(oxpanel-ctl web redirects-set "$WT" --rule "exact /a /b" --rule "exact /b http://www.$WT/a" 2>&1 || true)
+check "the ACME path is refused (reserved_path)" grep -q reserved_path <(oxpanel-ctl web redirects-set "$WT" --rule "prefix /.well-known/acme-challenge https://x.example/" 2>&1 || true)
+for bad in 'https://x.example/";return 200 "x' 'https://x.example/$host' 'https://a@x.example/' '//x.example/' 'javascript:alert(1)'; do
+  check "a hostile target is refused: $bad" bash -c "! oxpanel-ctl web redirects-set $WT --rule 'exact /z $bad' >/dev/null 2>&1"
+done
+check "the list is unchanged after the refusals" grep -q '^redirects=3 of 100' <(oxpanel-ctl web redirects "$WT")
+check "nginx -t passes" nginx -t -q
+
+echo "-- custom error pages"
+printf '<h1>Nothing here (webt)</h1>\n' > /tmp/wt-404.html
+check "a 404 page is set" grep -q '^page code=404 path=.oxpanel/error-pages/wt.oxtest/404.html present=true' <(oxpanel-ctl web error-page-set "$WT" 404 --file /tmp/wt-404.html)
+check "it is the account's own file" test "$(stat -c %U /home/webt/.oxpanel/error-pages/$WT/404.html)" = webt
+check "a missing page shows it, with status 404" bash -c "[ \"\$(wt_code http://127.0.0.1/nope)\" = 404 ] && curl -s -H 'Host: $WT' http://127.0.0.1/nope | grep -q 'Nothing here (webt)'"
+check "the internal location is not reachable directly" bash -c "curl -s -H 'Host: $WT' http://127.0.0.1/.oxpanel-error-pages/404.html | grep -q 'Nothing here' && [ \"\$(wt_code http://127.0.0.1/.oxpanel-error-pages/404.html)\" = 404 ]"
+as_user webt sh -c "rm -f /home/webt/.oxpanel/error-pages/$WT/404.html && ln -s /etc/passwd /home/webt/.oxpanel/error-pages/$WT/404.html"
+check "a page replaced by a symlink is not followed" bash -c "! curl -s -H 'Host: $WT' http://127.0.0.1/nope | grep -q root:"
+check "reconcile reports the page as missing (a symlink is not a page)" grep -q ERROR_PAGE_MISSING <(oxpanel-ctl host reconcile || true)
+check "the page is set again (the account's link replaced)" grep -q 'present=true' <(oxpanel-ctl web error-page-set "$WT" 404 --file /tmp/wt-404.html)
+check "an unsupported code is refused" grep -q error_page_code_unsupported <(oxpanel-ctl web error-page-set "$WT" 418 --file /tmp/wt-404.html 2>&1 || true)
+
+echo "-- protected folders"
+check "a protected folder" grep -q '^folder path=/members enabled=true users=- realm=Members' <(oxpanel-ctl web folder-set "$WT" /members --realm Members)
+check "a user (password on stdin)" grep -q 'users=ann ' <(echo 'Correct-Horse-81' | oxpanel-ctl web folder-user-set "$WT" /members ann)
+AUTHF="$(ls /etc/nginx/oxpanel-auth/$WT/*.htpasswd)"
+check "the password file is root:nginx 0640 in a 2750 directory" bash -c "[ \"\$(stat -c '%U:%G %a' $AUTHF)\" = 'root:nginx 640' ] && [ \"\$(stat -c '%U:%G %a' /etc/nginx/oxpanel-auth/$WT)\" = 'root:nginx 2750' ]"
+check "it holds a bcrypt hash, never the password" bash -c "grep -q '^ann:\$2y\$08\$' $AUTHF && ! grep -rq Correct-Horse-81 /etc/nginx /var/lib/oxpanel"
+check_not "the account cannot read it" as_user webt cat "$AUTHF"
+check "without credentials: 401" wt_eventually 401 http://127.0.0.1/members/s.html
+check "with credentials: 200 and the file" bash -c "curl -s -u ann:Correct-Horse-81 -H 'Host: $WT' http://127.0.0.1/members/s.html | grep -qx secret"
+check "a wrong password: 401" test "$(wt_code -u ann:wrong-password http://127.0.0.1/members/s.html)" = 401
+for odd in /%6dembers/s.html //members//s.html /x/../members/s.html /members/./s.html /members/; do
+  check "no way round it: $odd" test "$(wt_code --path-as-is "http://127.0.0.1$odd")" = 401
+done
+check "/members without the slash gives no content" bash -c "c=\$(wt_code http://127.0.0.1/members); [ \"\$c\" = 301 ] || [ \"\$c\" = 401 ]"
+if [ -n "$wt_php" ]; then
+  check "a PHP file inside: 401 without credentials" test "$(wt_code http://127.0.0.1/members/p.php)" = 401
+  check "a PHP file inside: runs with them" bash -c "curl -s -u ann:Correct-Horse-81 -H 'Host: $WT' http://127.0.0.1/members/p.php | grep -q '^php-'"
+  check "path info does not escape it" test "$(wt_code --path-as-is http://127.0.0.1/members/p.php/x.html)" = 401
+fi
+check "a redirect into the folder is refused (overlaps_protected_folder)" grep -q overlaps_protected_folder <(oxpanel-ctl web redirects-set "$WT" --rule "exact /members/old /x" 2>&1 || true)
+check "a hostile realm is refused" bash -c "! oxpanel-ctl web folder-set $WT /m2 --realm 'x\"; include /etc/shadow; #' >/dev/null 2>&1"
+check "a user name with a colon is refused" bash -c "! echo 'Long-Enough-123' | oxpanel-ctl web folder-user-set $WT /members 'a:b' >/dev/null 2>&1"
+
+echo "-- IP blocker"
+check "127.0.0.2 is blocked" grep -q '^blocked=1 of 500' <(oxpanel-ctl web ip-block-set "$WT" --entry '127.0.0.2=integration test')
+check "the blocked address gets 403" wt_eventually 403 --interface 127.0.0.2 http://127.0.0.1/
+check "also for a redirect" test "$(wt_code --interface 127.0.0.2 http://127.0.0.1/old.html)" = 403
+check "and for the protected folder" test "$(wt_code --interface 127.0.0.2 -u ann:Correct-Horse-81 http://127.0.0.1/members/s.html)" = 403
+check "another address is served" test "$(wt_code http://127.0.0.1/)" = 200
+setpriv --reuid=oxpanel-acme --regid=oxpanel-acme --clear-groups -- sh -c 'echo wt-challenge > /var/lib/oxpanel-acme/challenges/wt-probe-token'
+check "the ACME path stays reachable from the blocked address" bash -c "curl -s --interface 127.0.0.2 -H 'Host: $WT' http://127.0.0.1/.well-known/acme-challenge/wt-probe-token | grep -qx wt-challenge"
+check "but not with dot segments" test "$(wt_code --interface 127.0.0.2 --path-as-is http://127.0.0.1/.well-known/acme-challenge/../../index.html)" = 403
+check "everyone needs a confirmation" grep -q block_everyone_unconfirmed <(oxpanel-ctl web ip-block-set "$WT" --entry 0.0.0.0/0 2>&1 || true)
+check "host bits are refused with a hint" grep -q 'did you mean 192.0.2.0/24' <(oxpanel-ctl web ip-block-set "$WT" --entry 192.0.2.7/24 2>&1 || true)
+check "no web drift" bash -c '! oxpanel-ctl host reconcile | grep -q "WEB_AUTH\|ORPHAN_WEB\|ERROR_PAGE"'
+
+echo "-- suspension"
+oxpanel-ctl tenant suspend webt >/dev/null
+check "suspended: 503 for everyone" wt_eventually 503 http://127.0.0.1/members/s.html
+check "suspended: the redirect is not answered" test "$(wt_code http://127.0.0.1/old.html)" = 503
+check "suspended: the blocked address still gets 403" test "$(wt_code --interface 127.0.0.2 http://127.0.0.1/)" = 403
+check "suspended: changes are refused (account_suspended)" grep -q account_suspended <(oxpanel-ctl web ip-block-set "$WT" 2>&1 || true)
+check "suspended: reads still work" grep -q '^blocked=1 of 500' <(oxpanel-ctl web ip-block "$WT")
+check "suspended: the password file stays" test -f "$AUTHF"
+oxpanel-ctl tenant resume webt >/dev/null
+check "resumed: the folder asks again" wt_eventually 401 http://127.0.0.1/members/s.html
+check "an old panel re-saving the site keeps the tools" bash -c "oxpanel-ctl vhost set $WT --tenant webt --alias www.$WT $wt_php >/dev/null && grep -q '^redirects=3' <(oxpanel-ctl web redirects $WT) && [ \"\$(wt_code http://127.0.0.1/members/s.html)\" = 401 ]"
+
+echo "-- removal"
+check "the folder's user goes" grep -q '^folder path=/members enabled=true users=- ' <(oxpanel-ctl web folder-user-remove "$WT" /members ann)
+check "the page is reset" grep -q '^pages=0 ' <(oxpanel-ctl web error-page-reset "$WT" 404)
+check "its file is gone (removed as the account)" test ! -e "/home/webt/.oxpanel/error-pages/$WT/404.html"
+oxpanel-ctl web error-page-set "$WT" 404 --file /tmp/wt-404.html >/dev/null
+check "the site is removed" grep -q '^removed=true' <(oxpanel-ctl vhost remove "$WT")
+check "its password files are gone" test ! -e "/etc/nginx/oxpanel-auth/$WT"
+check "its error pages are gone" test ! -e "/home/webt/.oxpanel/error-pages/$WT"
+check "nothing answers for it" test "$(wt_code http://127.0.0.1/members/s.html)" != 401
+rm -f /var/lib/oxpanel-acme/challenges/wt-probe-token /tmp/wt-404.html
+oxpanel-ctl tenant delete webt --remove-home >/dev/null
+oxpanel-ctl tenant delete webu --remove-home >/dev/null
+check "no drift after the web tools" grep -q '^drifts=0$' <(oxpanel-ctl host reconcile)
 
 echo "== teardown"
 check "vhost removed" grep -q '^removed=true' <(oxpanel-ctl vhost remove example.test)
