@@ -59,6 +59,9 @@ MAIL_JAIL_FILE=/etc/fail2ban/jail.d/50-oxpanel-mail.local
 MAIL_FILTER_FILE=/etc/fail2ban/filter.d/oxpanel-webmail.conf
 RSPAMD_REPO_FILE=/etc/yum.repos.d/rspamd.repo
 ROUNDCUBE_NGINX_FILE=/etc/nginx/default.d/roundcubemail.conf
+OPT_DB_BROWSER="" OPT_DB_BROWSER_HOSTNAME=""
+DBB_KEYS='^OXPANEL_DB_BROWSER(_NAME)?='
+PMA_NGINX_FILE=/etc/nginx/default.d/phpMyAdmin.conf
 ENGINE_RPM=""
 INTERACTIVE=0
 CHANGE_FILE="" WARN_FILE="" FLAG_DIR=""
@@ -104,7 +107,7 @@ General
   --check               preflight checks only; changes nothing
   --only STAGE[,STAGE]  run only these stages (after preflight), in the usual order; stages:
                         nodejs engine selinux nginx mariadb php panel daemon dns
-                        mail
+                        mail db-browser
                         panelweb firewall fail2ban quota verify
   --force               continue past a conflicting web server or port 80 owner
   --uninstall           remove the engine packages and OxPanel's own
@@ -172,6 +175,20 @@ Email (optional; mailboxes, forwarders, webmail for the customers' domains)
   --purge-mail          with --uninstall: also delete the mail configuration and
                         state OxPanel wrote, and put the distribution's Postfix and
                         Dovecot configuration back (mailboxes in the homes stay)
+
+Database browser (optional; phpMyAdmin for the customers' databases)
+  --db-browser          install phpMyAdmin (from EPEL: --enable-epel) and switch the
+                        database browser on. Customers open it from the panel and are
+                        signed in by the engine with a temporary database account
+                        that reaches only their own databases (no password typed).
+                        Served under a host name of its own over HTTPS (certificate
+                        from the engine's Automatic HTTPS). OxPanel takes over
+                        /etc/phpMyAdmin/config.inc.php (signon only; the original is
+                        kept as config.inc.php.oxpanel-orig)
+  --no-db-browser       switch it off (phpMyAdmin stays installed)
+  --db-browser-hostname NAME
+                        its host name (default: db.<this host's FQDN>); it must
+                        resolve to this host for its certificate
 
 Panel (optional; the panel is a separate product)
   --panel-rpm FILE      install (or upgrade) the panel RPM, make sure the
@@ -249,6 +266,9 @@ parse_args() {
       --purge-mail) OPT_PURGE_MAIL=yes;;
       --mail-resolver) OPT_MAIL_RESOLVER=yes;;
       --no-mail-resolver) OPT_MAIL_RESOLVER=no;;
+      --db-browser) OPT_DB_BROWSER=yes;;
+      --no-db-browser) OPT_DB_BROWSER=no;;
+      --db-browser-hostname) [ $# -ge 2 ] || die "--db-browser-hostname needs a name"; OPT_DB_BROWSER_HOSTNAME="$2"; shift;;
       --panel-scopes) [ $# -ge 2 ] || die "--panel-scopes needs a value"; OPT_PANEL_SCOPES="$2"; shift;;
       -*) die "unknown option: $1 (see --help)";;
       *) ENGINE_RPM="$1";;
@@ -312,6 +332,8 @@ load_answers() {
       mail_antivirus) [ -n "$OPT_MAIL_ANTIVIRUS" ] || OPT_MAIL_ANTIVIRUS="$(yesno_value "$key" "$val")";;
       webmail) [ -n "$OPT_MAIL_WEBMAIL" ] || OPT_MAIL_WEBMAIL="$(yesno_value "$key" "$val")";;
       mail_resolver) [ -n "$OPT_MAIL_RESOLVER" ] || OPT_MAIL_RESOLVER="$(yesno_value "$key" "$val")";;
+      db_browser) [ -n "$OPT_DB_BROWSER" ] || OPT_DB_BROWSER="$(yesno_value "$key" "$val")";;
+      db_browser_hostname) [ -n "$OPT_DB_BROWSER_HOSTNAME" ] || OPT_DB_BROWSER_HOSTNAME="$val";;
       *) die "$OPT_ANSWERS:$n: unknown key '$key'";;
     esac
   done <"$OPT_ANSWERS"
@@ -378,11 +400,11 @@ session_addr() {
 
 # ------------------------------------------------------------------ stage runner
 STAGES_RUN=0
-ALL_STAGES="nodejs engine selinux nginx mariadb php panel daemon dns mail panelweb firewall fail2ban quota verify"
+ALL_STAGES="nodejs engine selinux nginx mariadb php panel daemon dns mail db-browser panelweb firewall fail2ban quota verify"
 valid_only() { # every name in the comma-separated list is a stage
   local s
   [ -n "$1" ] || return 1
-  case "$1" in ,*|*,|*,,*|*[!a-z0-9,]*) return 1;; esac
+  case "$1" in ,*|*,|*,,*|*[!a-z0-9,-]*) return 1;; esac
   for s in ${1//,/ }; do
     case " $ALL_STAGES " in *" $s "*) ;; *) return 1;; esac
   done
@@ -563,6 +585,7 @@ env_block_content() {
   if [ -n "$scopes" ]; then echo "$scopes"; fi
   dns_env_lines
   mail_env_lines
+  dbb_env_lines
   public_env_lines
 }
 
@@ -660,6 +683,24 @@ other_mta() {
     if unit_active "$u" || unit_enabled "$u"; then echo "$u"; return 0; fi
   done
 }
+
+# The database browser's lines of the installer's block: written once
+# phpMyAdmin is installed (so the daemon never starts with the browser on and
+# nothing to serve); kept as they are by a run that does not mention it;
+# removed only by --no-db-browser.
+dbb_env_lines() {
+  case "$OPT_DB_BROWSER" in
+    yes)
+      installed phpMyAdmin || return 0
+      echo "OXPANEL_DB_BROWSER=true"
+      echo "OXPANEL_DB_BROWSER_NAME=$OPT_DB_BROWSER_HOSTNAME"
+      ;;
+    no) ;;
+    *) env_block_current | grep -E "$DBB_KEYS" || true;;
+  esac
+}
+dbb_in_block() { env_block_current | grep -qx 'OXPANEL_DB_BROWSER=true'; }
+dbb_wanted() { [ "$OPT_DB_BROWSER" = yes ] || { [ -z "$OPT_DB_BROWSER" ] && dbb_in_block; }; }
 
 # DNS hosting is configured in the installer's block (by an earlier run).
 dns_in_block() { env_block_current | grep -qx 'OXPANEL_DNS=true'; }
@@ -961,6 +1002,58 @@ stage_mail() {
   for _ in $(seq 1 30); do oxpanel-ctl mail host 2>/dev/null | grep -q '^enabled=true ' && break; sleep 1; done
   oxpanel-ctl mail host 2>/dev/null | grep -q '^enabled=true ' || die "the engine does not report email as enabled; see: oxpanel-ctl mail host; journalctl -u oxpanel-daemon"
   note "email is on: $(mail_units | tr ' ' ',') running; mail host name $OPT_MAIL_HOSTNAME"
+}
+
+# ------------------------------------------------------------------ stage: db-browser
+PMA_NGINX_NOTE="# OxPanel: phpMyAdmin is served by OxPanel's database browser under its own host name (its own PHP-FPM), never in the default server."
+
+stage_db_browser() {
+  if ! dbb_wanted; then
+    if [ "$OPT_DB_BROWSER" = no ] || [ -z "$(env_block_current | grep -E "$DBB_KEYS" || true)" ]; then
+      rm -f "$FLAG_DIR/env-changed"
+      engine_env_block
+      # The engine stops the browser's service and removes its server itself.
+      if flag_is env-changed && unit_active oxpanel-daemon; then run systemctl restart oxpanel-daemon || return 1; fi
+    fi
+    note "database browser not requested (--db-browser to switch it on)"; return 0
+  fi
+  if ! installed phpMyAdmin; then
+    # Decided (and refused when not allowed) before any change.
+    if ! installed epel-release; then
+      [ "$OPT_EPEL" = yes ] || die "the database browser needs EPEL (phpMyAdmin) and EPEL is not enabled; run again with --enable-epel"
+      run dnf -y install epel-release || return 1
+      changed "EPEL enabled (epel-release installed); it stays enabled so phpMyAdmin gets its updates"
+    fi
+    run dnf -y install phpMyAdmin php-fpm php-mysqlnd || return 1
+    changed "installed phpMyAdmin ($(rpm -q phpMyAdmin))"
+  fi
+  # phpMyAdmin needs "a web server": Nginx is one, so httpd must not have come with it.
+  if installed httpd; then warn "httpd is installed; OxPanel serves everything with Nginx (phpMyAdmin did not need it)"; fi
+  # The package's location in Nginx's default server would publish phpMyAdmin
+  # at /phpMyAdmin/ through the shared pool: it is emptied before Nginx is
+  # reloaded (the file is %config(noreplace): updates leave it so; the
+  # engine keeps it so and reports any other content).
+  if [ -e "$PMA_NGINX_FILE" ] && [ "$(cat "$PMA_NGINX_FILE")" != "$PMA_NGINX_NOTE" ]; then
+    printf '%s\n' "$PMA_NGINX_NOTE" >"$PMA_NGINX_FILE"
+    changed "emptied $PMA_NGINX_FILE (phpMyAdmin is not served from the default server)"
+    if unit_active nginx; then run nginx -t || return 1; run systemctl reload nginx || return 1; fi
+  fi
+  rm -f "$FLAG_DIR/env-changed"
+  engine_env_block
+  if flag_is env-changed || ! unit_active oxpanel-db-browser; then
+    run systemctl restart oxpanel-daemon || return 1
+  fi
+  # The daemon renders phpMyAdmin's configuration, its server and starts the service itself.
+  for _ in $(seq 1 60); do unit_active oxpanel-db-browser && break; sleep 1; done
+  unit_active oxpanel-db-browser || die "oxpanel-db-browser.service did not start; see: journalctl -u oxpanel-daemon -u oxpanel-db-browser"
+  oxpanel-ctl db-browser status 2>/dev/null | grep -q '^db_browser=true ' || die "the engine does not report the database browser as on; see: oxpanel-ctl db-browser status"
+  # Its certificate now rather than at the next sweep (not fatal: the sweep
+  # runs every 15 minutes, and the status says why there is none yet).
+  printf '+ timeout 300 oxpanel-ctl cert auto run\n' >>"$LOG"
+  timeout 300 oxpanel-ctl cert auto run >>"$LOG" 2>&1 || true
+  note "database browser: https://$OPT_DB_BROWSER_HOSTNAME/ ($(oxpanel-ctl db-browser status 2>/dev/null | sed -n 's/^db_browser=true available=\([a-z]*\) .*/available=\1/p'))"
+  local why; why="$(oxpanel-ctl db-browser status 2>/dev/null | sed -n 's/^db_browser_reason=//p')"
+  if [ -n "$why" ]; then note "not available yet: $why"; fi
 }
 
 # ------------------------------------------------------------------ stage: firewall
@@ -1337,6 +1430,12 @@ stage_verify() {
     printf '%s\n' "$out" | sed -n '1p' | cut -c1-200 | sed 's/^/      mail host: /'
     printf '%s\n' "$out" | grep '^warning:' | cut -c1-200 | sed 's/^/      mail /' || true
   fi
+  if dbb_wanted; then
+    for _ in $(seq 1 20); do unit_active oxpanel-db-browser && break; sleep 1; done
+    unit_active oxpanel-db-browser || die "the database browser is configured but oxpanel-db-browser.service is not running (systemctl status oxpanel-db-browser)"
+    out="$(oxpanel-ctl db-browser status 2>&1)" || die "oxpanel-ctl db-browser status failed: $out"
+    printf '%s\n' "$out" | sed -n '1p' | cut -c1-200 | sed 's/^/      /'
+  fi
   if [ "$OPT_QUOTA" = yes ] && ! flag_is reboot-required; then
     if oxpanel-ctl host info 2>&1 | grep -q ' disk_quota=true '; then note "disk quotas: active"; else warn "disk quotas were requested but the engine reports them unavailable"; fi
   fi
@@ -1358,7 +1457,7 @@ do_uninstall() {
   # dnf would also remove the packages that only the engine pulled in (Nginx, ...),
   # which would take the customers' sites down. Keep every one of them.
   for pkg in nginx php-fpm php-cli nodejs npm mariadb-server openssl acl openssh-server xfsprogs bind bind-utils publicsuffix-list \
-             postfix dovecot dovecot-pigeonhole rspamd roundcubemail php-pdo clamav clamd clamav-update; do
+             postfix dovecot dovecot-pigeonhole rspamd roundcubemail php-pdo clamav clamd clamav-update phpMyAdmin; do
     if installed "$pkg"; then run dnf -y mark install "$pkg" || true; fi
   done
   local pport; pport="$(panel_port)"
@@ -1385,6 +1484,22 @@ do_uninstall() {
     if unit_active "$u" || unit_enabled "$u"; then run systemctl disable --now "$u" || true; say "stopped: $u"; had_mail=1; fi
   done
   if [ -d /var/lib/oxpanel-mail ]; then had_mail=1; fi
+  # The database browser: its service stops and its server goes (it would
+  # answer 502 without the service); its sessions' temporary database
+  # accounts are dropped first, while the engine still runs.
+  if unit_active oxpanel-db-browser || unit_enabled oxpanel-db-browser; then
+    if unit_active oxpanel-daemon; then
+      oxpanel-ctl db-browser sessions 2>/dev/null | sed -n 's/^session=[0-9a-f]* tenant=\([^ ]*\) .*/\1/p' | sort -u | while read -r t; do
+        oxpanel-ctl db-browser close --tenant "$t" >/dev/null 2>&1 || true
+      done
+    fi
+    run systemctl disable --now oxpanel-db-browser || true; say "stopped: oxpanel-db-browser"
+  fi
+  if [ -e /etc/nginx/conf.d/oxpanel-db-browser.conf ]; then
+    rm -f /etc/nginx/conf.d/oxpanel-db-browser.conf /etc/oxpanel/host-certificates.d/db-browser.conf
+    if unit_active nginx; then run systemctl reload nginx || true; fi
+    say "removed: the database browser's Nginx server (phpMyAdmin stays installed with OxPanel's signon-only configuration)"
+  fi
   if unit_active oxpanel-daemon || unit_enabled oxpanel-daemon; then run systemctl disable --now oxpanel-daemon || true; fi
   if installed oxpanel-daemon; then run dnf -y remove --noautoremove oxpanel-daemon || die "could not remove oxpanel-daemon"; say "removed: oxpanel-daemon (engine, oxpanel-ctl, oxpanel-acme, unit, SELinux module)"; fi
   if [ -e "$JAIL_FILE" ]; then rm -f "$JAIL_FILE"; say "removed: $JAIL_FILE"; if unit_active fail2ban; then run systemctl restart fail2ban || true; fi; fi
@@ -1496,8 +1611,9 @@ enabled afterwards (fail2ban needs its updates). Disable it later with: dnf conf
   check_quota_offer
   decide_dns
   decide_mail
+  decide_db_browser
   decide_public
-  say "decisions: fail2ban=${OPT_FAIL2BAN:-no} epel=${OPT_EPEL:-no} quota=${OPT_QUOTA:-no} reboot=${OPT_REBOOT:-no} mariadb=$OPT_MARIADB php=$OPT_PHP nodejs=$OPT_NODEJS dns=$(dns_wanted && echo yes || echo no) mail=$(mail_wanted && echo yes || echo no)$([ "$INTERACTIVE" -eq 1 ] && echo ' (interactive)' || echo ' (unattended)')"
+  say "decisions: fail2ban=${OPT_FAIL2BAN:-no} epel=${OPT_EPEL:-no} quota=${OPT_QUOTA:-no} reboot=${OPT_REBOOT:-no} mariadb=$OPT_MARIADB php=$OPT_PHP nodejs=$OPT_NODEJS dns=$(dns_wanted && echo yes || echo no) mail=$(mail_wanted && echo yes || echo no) db_browser=$(dbb_wanted && echo yes || echo no)$([ "$INTERACTIVE" -eq 1 ] && echo ' (interactive)' || echo ' (unattended)')"
 
   if ! installed php-fpm && [ ! -e "$STATE_DIR/php-fpm-installed-by-installer" ]; then : >"$STATE_DIR/php-fpm-installed-by-installer"; fi
   # The panel's name as the setup tool kept it before anything here changed
@@ -1514,6 +1630,7 @@ enabled afterwards (fail2ban needs its updates). Disable it later with: dnf conf
   stage daemon   "oxpanel-daemon service"                         stage_daemon
   stage dns      "DNS hosting (optional): BIND as oxpanel-dns"    stage_dns
   stage mail     "email (optional): Postfix, Dovecot, Rspamd, Roundcube" stage_mail
+  stage db-browser "database browser (optional): phpMyAdmin with single sign-on" stage_db_browser
   stage panelweb "panel: HTTPS, service, first administrator (optional)" stage_panelweb
   stage firewall "firewalld: ports 80 and 443 (53 with DNS, mail ports with email, the panel's port)" stage_firewall
   stage fail2ban "login banning with fail2ban (optional)"         stage_fail2ban
@@ -1610,6 +1727,47 @@ libraries from EPEL, and Roundcube and ClamAV are in EPEL. EPEL (Extra Packages 
 community repository run by the Fedora project; it stays enabled afterwards so those packages get updates.
 Disable it later with: dnf config-manager --set-disabled epel" "Enable EPEL?"
     [ "$OPT_EPEL" = yes ] || die "email needs EPEL, and EPEL was not allowed. Run again with --enable-epel, or without --mail."
+  fi
+}
+
+# The database browser: asked (interactive) or taken from flags; off with
+# --yes unless --db-browser. Its host name is never invented without a dot.
+decide_db_browser() {
+  local fqdn
+  if [ -z "$OPT_DB_BROWSER" ] && dbb_in_block; then
+    # A run that does not mention it keeps what the block says.
+    [ -n "$OPT_DB_BROWSER_HOSTNAME" ] || OPT_DB_BROWSER_HOSTNAME="$(env_block_current | sed -n 's/^OXPANEL_DB_BROWSER_NAME=//p' | tail -1)"
+    return 0
+  fi
+  decide OPT_DB_BROWSER "Database browser: phpMyAdmin (from EPEL) for the customers' databases. Customers open it from
+the panel and are signed in with a temporary database account that reaches only their own databases.
+It is served under a host name of its own (e.g. db.<this host>) over HTTPS; that name must resolve to
+this host. OxPanel takes over phpMyAdmin's configuration (sign-on only)." "Set up the database browser?"
+  [ "$OPT_DB_BROWSER" = yes ] || return 0
+  if [ -z "$OPT_DB_BROWSER_HOSTNAME" ]; then
+    fqdn="$(hostname -f 2>/dev/null || hostname 2>/dev/null || true)"
+    case "$fqdn" in *.*) OPT_DB_BROWSER_HOSTNAME="db.$(printf '%s' "$fqdn" | tr '[:upper:]' '[:lower:]')";; esac
+    if [ "$INTERACTIVE" -eq 1 ]; then
+      printf 'Database browser host name [%s]: ' "${OPT_DB_BROWSER_HOSTNAME:-none}" >&2
+      read -r fqdn || fqdn=""
+      if [ -n "$fqdn" ]; then OPT_DB_BROWSER_HOSTNAME="$fqdn"; fi
+    fi
+  fi
+  printf '%s' "$OPT_DB_BROWSER_HOSTNAME" | grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$' \
+    || die "the database browser needs its host name: --db-browser-hostname db.example.net (got '${OPT_DB_BROWSER_HOSTNAME}')"
+  if [ "$OPT_DB_BROWSER_HOSTNAME" = "$OPT_MAIL_HOSTNAME" ] || [ "$OPT_DB_BROWSER_HOSTNAME" = "$OPT_PANEL_HOSTNAME" ]; then
+    die "--db-browser-hostname must be a name of its own (not the mail host name or the panel's)"
+  fi
+  if [ "$OPT_MARIADB" != yes ] && ! installed mariadb-server; then die "the database browser needs MariaDB (run without --no-mariadb)"; fi
+  if [ "$OPT_PHP" != yes ] && ! installed php-fpm; then die "the database browser needs PHP-FPM (run without --no-php)"; fi
+  if grep -Eq '^[[:space:]]*OXPANEL_DB_BROWSER=' "$ENV_FILE" 2>/dev/null && ! env_block_current | grep -q '^OXPANEL_DB_BROWSER='; then
+    die "$ENV_FILE already configures the database browser outside the installer's block; change it there, or remove those lines and run again"
+  fi
+  if ! installed epel-release && ! installed phpMyAdmin; then
+    decide OPT_EPEL "Enabling EPEL: phpMyAdmin is in EPEL (Extra Packages for Enterprise Linux), a community repository
+run by the Fedora project; it stays enabled afterwards so phpMyAdmin gets its updates.
+Disable it later with: dnf config-manager --set-disabled epel" "Enable EPEL?"
+    [ "$OPT_EPEL" = yes ] || die "the database browser needs EPEL, and EPEL was not allowed. Run again with --enable-epel, or without --db-browser."
   fi
 }
 

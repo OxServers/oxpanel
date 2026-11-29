@@ -2914,7 +2914,9 @@ else
 fi
 
 echo "== database browser (phpMyAdmin with single sign-on)"
-if [ -f /usr/share/phpMyAdmin/index.php ] && [ -x /usr/sbin/php-fpm ] && [ -x /usr/bin/mariadb ] && systemctl cat mariadb.service >/dev/null 2>&1; then
+if grep -q '^OXPANEL_DB_BROWSER=true' /etc/oxpanel/daemon.env 2>/dev/null; then
+  echo "skip - the database browser is already on here (acceptance phase 23 covers it on this host)"
+elif [ -f /usr/share/phpMyAdmin/index.php ] && [ -x /usr/sbin/php-fpm ] && [ -x /usr/bin/mariadb ] && systemctl cat mariadb.service >/dev/null 2>&1; then
   DBC="$(cd "$(dirname "$0")" && pwd)/db-browser-client.py"; [ -f "$DBC" ] || DBC=/work/tests-integration/db-browser-client.py
   dbc() { python3 "$DBC" "$@"; }
   rootsql() { mariadb --no-defaults --user=root --batch --raw --skip-column-names -e "$1"; }

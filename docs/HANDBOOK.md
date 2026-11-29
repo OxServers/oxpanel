@@ -98,6 +98,7 @@ whether it changed anything. The manual equivalent is in the section named.
 | panel | optional hook, see below | §5 |
 | daemon | enable and start `oxpanel-daemon`; waits for the socket | §3.1 |
 | dns | optional (`--dns` with `--dns-nameservers`, `--dns-contact`, `--dns-ipv4`/`--dns-ipv6`, or the answers-file keys `dns`, `dns_nameservers`, `dns_contact`, `dns_ipv4`, `dns_ipv6`; the values are never guessed): installs `bind`, `bind-utils` and `publicsuffix-list`, writes the `OXPANEL_DNS_*` lines into its block of `daemon.env`, restarts the daemon, which starts `oxpanel-dns.service`, and asks the server a question on 127.0.0.1:53. **A running or enabled `named.service` stops the run before any change** (it may serve real zones and would hold port 53); `--disable-stock-named` stops and disables it. A later run that does not mention DNS keeps it; `--no-dns` takes the lines out (zones and keys stay) | §9.2 |
+| db-browser | optional (`--db-browser`, `--db-browser-hostname`, answers-file keys `db_browser`, `db_browser_hostname`; off with `--yes` unless asked for): installs phpMyAdmin from EPEL (EPEL must be allowed), empties its location in Nginx's default server, writes `OXPANEL_DB_BROWSER` and `OXPANEL_DB_BROWSER_NAME` into its block of `daemon.env` and restarts the daemon, which takes over phpMyAdmin's configuration and starts `oxpanel-db-browser.service`; asks for its certificate at once. A later run that does not mention it keeps it; `--no-db-browser` takes the lines out | §9.5 |
 | firewall | only if `firewalld` is running: opens `http` and `https` (and `dns`, 53/tcp and 53/udp, with DNS hosting) in the default zone, permanent and runtime. A firewall is never stopped or disabled; other firewalls are yours | §2 |
 | fail2ban | optional, see below | §9 |
 | quota | optional, see below | §9.1 |
@@ -152,6 +153,10 @@ sudo ./install.sh --yes --only dns,firewall --dns --dns-nameservers ns1.example.
 
 # Email: Postfix, Dovecot, Rspamd, Roundcube; the mail ports opened. EPEL must be allowed.
 sudo ./install.sh --yes --only mail,firewall --mail --mail-hostname mail.example.net --enable-epel
+
+# The database browser: phpMyAdmin with single sign-on, under its own name
+# (which must resolve to this host for its certificate). EPEL must be allowed.
+sudo ./install.sh --yes --only db-browser --db-browser --db-browser-hostname db.example.net --enable-epel
 
 # Disk quotas (homes on XFS only): the boot setting, then a reboot ...
 sudo ./install.sh --yes --only quota --quota --reboot
@@ -1739,6 +1744,79 @@ registrations render (`HOST_CERTIFICATE_CHALLENGE_DRIFT`).
 files (`/etc/fail2ban/jail.d/50-oxpanel-*.local`), with a plain-words
 `login_banning_detail=` line otherwise; the engine only reads the files and asks
 systemd whether `fail2ban.service` is active.
+
+### 9.5 The database browser: phpMyAdmin with single sign-on (engine 0.4.0)
+
+Customers open phpMyAdmin from the panel and land in their own databases
+without typing a password; they never learn one. It is an optional component,
+off until you switch it on:
+
+```sh
+sudo ./install.sh --yes --only db-browser --db-browser --db-browser-hostname db.example.net --enable-epel
+sudo oxpanel-ctl db-browser status
+# db_browser=true available=true host_name=db.example.net certificate_ready=true session_minutes=30 max_sessions=3 upload_max_mb=64
+# db_browser_url=https://db.example.net/oxpanel-signon.php
+```
+
+**The name.** phpMyAdmin is served under a host name of its own
+(`OXPANEL_DB_BROWSER_NAME`; the installer's default is `db.<this host's FQDN>`),
+never under the panel's or a site's: a flaw in phpMyAdmin's JavaScript cannot then
+reach the panel's session. Point the name at this host (an A/AAAA record); the
+engine registers it as the host certificate `db-browser` (§9.4) and obtains its
+certificate like the panel's. Until then the name answers `503` on HTTP and the
+browser is not offered (`db_browser_reason=waiting for its certificate (…)`); then
+HTTP redirects to HTTPS. A site cannot be given the name, and the name must not be
+one the engine already serves (a site, email's names, the panel's).
+
+**What is installed and changed.** phpMyAdmin from EPEL (Nginx is its web server;
+httpd is not installed). OxPanel runs it with its own PHP-FPM master,
+`oxpanel-db-browser.service`, as `oxpanel-dbbrowser` (in the group `apache` only
+to read the package's files), without network access and without access to any
+home. The engine **takes over `/etc/phpMyAdmin/config.inc.php`** (the package's
+file is kept once as `config.inc.php.oxpanel-orig`): the package's configuration
+offers a login page for every MariaDB account on the host; OxPanel's signs in only
+through the engine. It also empties `/etc/nginx/default.d/phpMyAdmin.conf`, which
+would publish phpMyAdmin at `/phpMyAdmin/` in the distribution's default server.
+`rpm -V phpMyAdmin` reports both files as changed; that is expected (they are
+configuration files; updates leave them as they are). Other files:
+`/etc/oxpanel-db-browser/` (its PHP-FPM configuration and the sign-on script),
+`/var/lib/oxpanel-db-browser/` (tickets; the browser's PHP sessions under `php/`),
+`/etc/nginx/conf.d/oxpanel-db-browser.conf`, the registration
+`/etc/oxpanel/host-certificates.d/db-browser.conf`, and the engine's records in
+`/var/lib/oxpanel/db-browser/` (sessions, phpMyAdmin's cookie secret).
+
+**How a session works.** The panel calls `OpenDatabaseBrowser` for the account.
+The engine creates a temporary MariaDB account (`oxpanel_dbb_<id>`) with a random
+password and exactly the account's databases (the same privileges as the
+account's own database users, nothing global), hands its password to phpMyAdmin
+in a ticket that only the browser's account can read, and returns a token once.
+The panel makes the customer's browser POST the token to the sign-on URL within
+two minutes; the token works once. The session ends after
+`OXPANEL_DB_BROWSER_SESSION_MINUTES` (default 30, 5 to 240), when it is closed
+(`CloseDatabaseBrowserSessions`, or "log out" in phpMyAdmin, which ends the
+browser side), when the account is suspended or deleted, and at the latest when
+the engine next starts: the temporary account is dropped and its connections are
+ended. An account has at most `OXPANEL_DB_BROWSER_MAX_SESSIONS` (default 3) at
+once; imports are limited to `OXPANEL_DB_BROWSER_UPLOAD_MB` (default 64).
+
+```sh
+sudo oxpanel-ctl db-browser open --tenant alice      # url=, token= (shown once), the session
+sudo oxpanel-ctl db-browser sessions --tenant alice  # session=… claimed=true databases=…
+sudo oxpanel-ctl db-browser close --tenant alice     # closed=1
+```
+
+**Reconcile** reports `DB_BROWSER_CONFIG_DRIFT` (one of its files changed or
+missing, the service down, its files left while it is off),
+`DB_BROWSER_SESSION_DRIFT` and `ORPHAN_DB_BROWSER_ACCOUNT` (a temporary account
+or ticket without a session); restarting the daemon repairs them.
+
+**Switching it off.** `sudo ./install.sh --yes --only db-browser --no-db-browser`:
+the engine ends every session, removes its Nginx server, registration and
+certificate and stops the service. phpMyAdmin stays installed with OxPanel's
+signon-only configuration (safer than the package's); remove it with
+`dnf remove phpMyAdmin` if you want, and put the `.oxpanel-orig` file back only if
+you serve phpMyAdmin yourself. `install.sh --uninstall` ends the sessions, stops
+the service and removes the browser's server.
 
 ## 10. Troubleshooting
 

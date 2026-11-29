@@ -1195,3 +1195,53 @@
 [Operations] Login banning status
   unit host enabled_jails_are_read_from_a_jail_file
   unit host info_reports_login_banning_and_public_addresses
+
+[Database browser (phpMyAdmin, engine 0.4.0)] The component
+  unit db_browser/tests files_service_and_switching_off
+  unit db_browser/render port_80_answers_503_until_the_certificate_exists
+  unit db_browser/render php_is_confined_to_the_browsers_files
+  unit db_browser/config off_by_default_and_needs_a_name_when_on
+  sh tests-integration/run-inside.sh its PHP-FPM runs (enabled and started by the daemon)
+  sh tests-integration/run-inside.sh port 80 answers 503 until the certificate exists
+  sh tests-acceptance/phases/23-tier1-dbbrowser.sh httpd was not pulled in (Nginx is the web server)
+  sh tests-acceptance/phases/23-tier1-dbbrowser.sh in SELinux domain oxpanel_app_t
+  sh tests-acceptance/phases/23-tier1-dbbrowser.sh the browser has its certificate and is available
+  sh tests-acceptance/phases/12-upgrade.sh the upgrade did not install or switch on the database browser
+
+[Database browser (phpMyAdmin, engine 0.4.0)] Single sign-on
+  unit db_browser/tests a_session_gets_exactly_the_accounts_databases_and_a_single_use_ticket
+  unit db_browser/tests refusals_create_nothing
+  unit error db_browser_codes_prefix_the_message_and_map_to_their_status
+  it tier1_dbbrowser_properties statements_for_a_session_are_closed
+  it grpc_surface every_rpc_has_a_scope_decision
+  sh tests-integration/run-inside.sh signing on with the token opens phpMyAdmin
+  sh tests-integration/run-inside.sh the token cannot be used again
+  sh tests-acceptance/phases/23-tier1-dbbrowser.sh the token cannot be replayed
+  sh tests-acceptance/phases/attack/dbbrowser.sh a guessed token is refused
+
+[Database browser (phpMyAdmin, engine 0.4.0)] Isolation of a session
+  unit db_browser/render phpmyadmin_signs_in_only_through_the_engine
+  sh tests-integration/run-inside.sh phpMyAdmin shows exactly the account's databases
+  sh tests-acceptance/phases/23-tier1-dbbrowser.sh phpMyAdmin shows only dba's databases
+  sh tests-acceptance/phases/23-tier1-dbbrowser.sh LOAD DATA LOCAL INFILE
+  sh tests-acceptance/phases/attack/dbbrowser.sh every probe from PHP is blocked
+  sh tests-acceptance/phases/attack/dbbrowser.sh the victim's table
+
+[Database browser (phpMyAdmin, engine 0.4.0)] Sessions end
+  unit db_browser/tests closing_drops_the_account_then_ends_its_connections
+  unit db_browser/tests suspension_and_the_sweep_end_sessions
+  it crash_safety_tier1 database_browser_workflows_survive_interruption_at_every_command
+  sh tests-integration/run-inside.sh suspending the account ends its session
+  sh tests-acceptance/phases/23-tier1-dbbrowser.sh an expired session is ended by the minute sweep
+
+[Database browser (phpMyAdmin, engine 0.4.0)] The package's own entry points
+  unit db_browser/tests a_site_cannot_take_the_browsers_name
+  sh tests-integration/run-inside.sh the package's location in the default server is emptied
+  sh tests-integration/run-inside.sh the package's /phpMyAdmin/ is not served by the default server
+  sh tests-acceptance/phases/attack/dbbrowser.sh the attacker cannot take the browser's name as a site
+
+[Database browser (phpMyAdmin, engine 0.4.0)] Reconciliation and recovery
+  unit db_browser/tests orphans_are_reported_and_dropped_at_start
+  unit db_browser/tests a_temporary_account_with_more_than_its_databases_is_drift
+  unit db_browser/tests a_dropped_database_does_not_block_its_recreation
+  it crash_safety_tier1 database_browser_workflows_survive_interruption_at_every_command

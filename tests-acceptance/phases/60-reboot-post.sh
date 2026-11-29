@@ -65,6 +65,11 @@ if (r.body.get("mail") or {}).get("enabled"):
 EOF
   fi
 fi
+# Tier 1 (engine 0.4.0): the database browser (phase 23 left it on).
+if grep -q '^OXPANEL_DB_BROWSER=true' /etc/oxpanel/daemon.env; then
+  eventually "the database browser's PHP-FPM is back after the reboot" 60 1 systemctl -q is-active oxpanel-db-browser
+  check "and it is available (its certificate and server came back)" bash -c 'oxpanel-ctl db-browser status | grep -q "^db_browser=true available=true "'
+fi
 check "no drift after reboot" bash -c "oxpanel-ctl host reconcile | grep -q '^drifts=0$'"
 check "boota slice loaded with its MemoryMax" test "$(systemctl show -p MemoryMax --value oxpanel-tenant-boota.slice)" = 268435456
 check "boota slice CPUWeight" test "$(systemctl show -p CPUWeight --value oxpanel-tenant-boota.slice)" = 40

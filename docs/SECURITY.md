@@ -295,6 +295,43 @@ What stops each attempt (tests: `run-inside.sh` "email", acceptance phase
   nothing writable); they connect to one configured public mail server
   (`OXPANEL_MAIL_PORT25_CHECK`, `off` to never do so) and send nothing.
 
+### 3.6 The database browser (a customer, its code, and phpMyAdmin)
+
+The database browser (`docs/superpowers/specs/2026-11-29-tier1-dbbrowser-design.md`,
+engine 0.4.0) puts phpMyAdmin — a large PHP application that renders
+customer-controlled data — on the host, under a host name of its own. What
+stops each attempt (tests: `src/db_browser/tests.rs`,
+`tests/crash_safety_tier1.rs`, `run-inside.sh` "database browser", acceptance
+phase 23, phase 80 section 17):
+
+- **Another account's databases.** A session's MariaDB account is created by
+  the engine with exactly the account's databases (escaped grant patterns, the
+  account users' privilege list, no global privilege, no `GRANT OPTION`):
+  MariaDB, not phpMyAdmin, separates accounts. Reconcile reports a temporary
+  account holding anything else.
+- **The server and the file system.** No `FILE`, `SUPER`, `PROCESS`,
+  `CREATE USER` (so no `INTO OUTFILE`, `LOAD_FILE`, `LOAD DATA INFILE`, killing
+  others' connections, creating accounts); PHP refuses `LOAD DATA LOCAL INFILE`
+  (`mysqli.allow_local_infile=Off`), URL includes and process spawning; the
+  FPM master has no network, sees no home and is confined by `open_basedir`.
+- **Other login paths.** phpMyAdmin is configured for signon only (no cookie
+  login page, no arbitrary server, no root, no password-less accounts); the
+  package's `/phpMyAdmin/` location in the default server is emptied; `setup/`
+  and every script but `index.php`/`url.php` are not served.
+- **Tokens.** 256 random bits, returned once by the API, never logged (only
+  its SHA-256 names the ticket), sent by POST (never in a URL, so never in an
+  access log or `Referer`), single use (the ticket is claimed by removing it),
+  valid 120 s. Tickets are `root:oxpanel-dbbrowser 0640` in a `0730`
+  directory: the browser's account can open a ticket whose name it knows but
+  cannot list them; customers' code cannot reach them, the PHP sessions
+  (`0700`), phpMyAdmin's configuration or the FPM socket (the web server only).
+- **Lingering access.** A session's account is dropped (and its connections
+  ended) at expiry, on close, on suspension, on deletion and at start-up for
+  interrupted sessions; an account without a live session is an orphan that
+  start-up drops and Reconcile reports.
+- **The panel's session.** phpMyAdmin is on its own origin (`db.<host>`):
+  script running in it cannot read the panel's cookies or call its API.
+
 ## 4. What the tests prove, by layer
 
 | Layer | Where | Runs in |
@@ -418,6 +455,27 @@ Stated plainly, in order of how much they matter.
 19. **Email: webmail and the policy service run in `oxpanel_app_t`.** Like
     tenant applications, they are confined by their own accounts and
     systemd sandboxes, not by a dedicated SELinux policy.
+20. **Database browser: phpMyAdmin itself.** Code running as
+    `oxpanel-dbbrowser` (a flaw in phpMyAdmin) can use the sessions that are
+    live at that moment (their passwords are in its PHP session files) and
+    read the tickets it is handed; it cannot reach databases no live session
+    covers, the engine, or any home. Its FPM master runs in `oxpanel_app_t`
+    and holds the group `apache` (to read the package's files, as Roundcube's
+    does).
+21. **Database browser: login CSRF.** Nothing binds the sign-on POST to the
+    panel's browser session: a page can make a victim's browser sign in with
+    the *attacker's* token, i.e. into the attacker's own databases (it gives
+    the attacker nothing of the victim's). A panel can show which account a
+    session belongs to; phpMyAdmin shows the temporary account's name.
+22. **Database browser: a dropped database's grant.** MariaDB keeps the
+    grant row of a dropped database; a live session keeps it until it ends.
+    Names are namespaced by account, so it can only ever cover a database of
+    the same account.
+23. **Database browser: `DROP DATABASE`.** The temporary account has `DROP`
+    on the account's databases (as the account's own users do); phpMyAdmin's
+    `AllowUserDropDatabase=false` refuses the statement in its SQL page, but
+    the privilege is there. Reconcile reports a recorded database that is
+    gone.
 
 ## 6. Defects found by the testing work
 
