@@ -363,6 +363,8 @@ impl TenantService {
                     crate::files::StopReason::Suspended,
                 )
                 .await?;
+                // So does an application being installed (rolled back).
+                crate::apps::stop_tenant_jobs(&self.ctx, &rec).await?;
                 crate::php::set_running(&self.ctx, &rec, false).await?;
                 crate::app::set_running_all(&self.ctx, &rec, false).await?;
                 crate::task::set_running_all(&self.ctx, &rec, false).await?;
@@ -421,6 +423,8 @@ impl TenantService {
         }
         // A file job still works in the home.
         crate::files::refuse_tenant_deletion(&self.ctx, name)?;
+        // So may an application installation.
+        crate::apps::refuse_while_running(&self.ctx, name.as_str(), None)?;
         // DNS zones hold the tenant's records: deleted explicitly
         // (`crate::dns::remove_tenant_zones` for a cascade).
         crate::dns::refuse_tenant_deletion(&self.ctx, name)?;
@@ -566,6 +570,7 @@ impl TenantService {
         .await?;
         crate::backup::forget_tenant_jobs(&self.ctx, &name, keep_job)?;
         crate::files::forget_tenant(&self.ctx, &name)?;
+        crate::apps::forget_tenant(&self.ctx, &name).await?;
         crate::backup_schedule::forget(&self.ctx.config, &name)?;
         // Mail domains left without mailboxes or forwarders, their DKIM keys
         // and the account's mail limits.
@@ -603,6 +608,8 @@ impl TenantService {
         // A file job still working in the home is stopped first (the cascade
         // does not start while one runs; this covers a resumed deletion).
         crate::files::stop_tenant_jobs(&self.ctx, &rec, crate::files::StopReason::Deleted).await?;
+        // An application being installed stops too (no rollback: it all goes).
+        crate::apps::forget_tenant(&self.ctx, name).await?;
         crate::php::set_running(&self.ctx, &rec, false).await?;
         crate::app::set_running_all(&self.ctx, &rec, false).await?;
         crate::task::remove_all(&self.ctx, &rec.username).await?;

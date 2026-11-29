@@ -1292,3 +1292,68 @@
   unit db_browser/tests a_temporary_account_with_more_than_its_databases_is_drift
   unit db_browser/tests a_dropped_database_does_not_block_its_recreation
   it crash_safety_dbbrowser database_browser_workflows_survive_interruption_at_every_command
+
+[One-click apps (engine 0.4.0)] Apps catalogue
+  unit apps/tests a_component_that_is_missing_makes_installing_unavailable
+  unit apps/catalogue sources
+  sh tests-integration/run-inside.sh the catalogue lists WordPress from the configured source
+  sh tests-acceptance/phases/24-tier1-apps.sh host info: applications can be installed
+
+[One-click apps (engine 0.4.0)] Installing WordPress
+  unit apps/tests install_end_to_end_places_the_release_as_planned
+  unit apps/tests requests_that_cannot_succeed_are_refused_before_anything_is_created
+  unit apps/tests the_document_root_itself_and_an_existing_empty_folder_are_accepted
+  it tier1_apps_properties sub_paths_stay_below_the_document_root
+  sh tests-integration/run-inside.sh the front page is served by Nginx and PHP-FPM from the database
+  sh tests-acceptance/phases/24-tier1-apps.sh the front page is served through Nginx and PHP-FPM, from the database
+  sh tests-acceptance/phases/24-tier1-apps.sh a folder that is not empty is refused (target_not_empty)
+
+[One-click apps (engine 0.4.0)] Download and verification
+  unit apps/tests the_download_unit_is_exact
+  unit apps/tests the_verified_cache_is_reused_and_a_tampered_one_is_not
+  unit apps/tests a_file_source_is_copied_and_checked
+  unit apps/fetch delivered_files_must_be_plain_files_of_the_download_account
+  sh tests-acceptance/phases/attack/apps.sh root never copied /etc/shadow into the cache
+  sh tests-acceptance/phases/24-tier1-apps.sh real WordPress downloaded, verified and installed
+
+[One-click apps (engine 0.4.0)] Placement as the account
+  unit apps/tests the_account_units_are_exact
+  unit apps/tests the_worker_refuses_a_target_swapped_for_a_symlink_and_never_writes_through_it
+  unit apps/tests every_failure_is_rolled_back_with_its_code
+  sh tests-integration/run-inside.sh wp-config.php is private to the account (0600)
+  sh tests-acceptance/phases/attack/apps.sh racing the folder never wrote outside the account
+  sh tests-acceptance/phases/attack/apps.sh the attacker's PHP cannot read it either
+
+[One-click apps (engine 0.4.0)] Administrator password
+  unit apps/tests install_end_to_end_places_the_release_as_planned
+  it tier1_apps_properties nothing_in_a_request_becomes_installer_code
+  sh tests-integration/run-inside.sh the passwords never reached the journal
+  sh tests-acceptance/phases/24-tier1-apps.sh the generated password logs in
+
+[One-click apps (engine 0.4.0)] Failure and rollback
+  unit apps/tests every_failure_is_rolled_back_with_its_code
+  unit apps/tests crash_safety_an_interrupted_job_is_rolled_back_at_start_up
+  unit apps/tests crash_safety_a_database_older_than_the_job_is_never_dropped
+  sh tests-integration/run-inside.sh a wrong checksum fails the job (checksum_mismatch)
+  sh tests-acceptance/phases/24-tier1-apps.sh the job fails on the account's quota (quota_insufficient)
+
+[One-click apps (engine 0.4.0)] Installations list
+  unit apps/tests found_installations_are_listed_read_only
+  sh tests-integration/run-inside.sh the installation is listed with its version (1 of 10)
+
+[One-click apps (engine 0.4.0)] Removal
+  unit apps/tests removal_deletes_files_trashes_the_database_and_is_repeatable
+  sh tests-acceptance/phases/24-tier1-apps.sh the database is in the trash, the user dropped
+
+[One-click apps (engine 0.4.0)] Password reset and automatic updates
+  unit apps/tests password_reset_and_automatic_updates
+  sh tests-acceptance/phases/24-tier1-apps.sh the reset password logs in
+  sh tests-acceptance/phases/24-tier1-apps.sh automatic updates off: removed
+
+[One-click apps (engine 0.4.0)] Apps lifecycle
+  unit apps/tests suspension_stops_a_running_job_and_rolls_it_back
+  unit apps/tests site_removal_and_account_deletion
+  unit apps/tests reconcile_reports_interrupted_installations_and_leftovers
+  unit error app_codes_are_prefixes_and_map_to_their_status
+  it grpc_surface every_rpc_has_a_scope_decision
+  sh tests-acceptance/phases/24-tier1-apps.sh and its installations cannot be changed

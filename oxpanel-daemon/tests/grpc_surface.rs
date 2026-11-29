@@ -199,6 +199,16 @@ fn scope_table() -> BTreeMap<&'static str, Scope> {
         ("OpenDatabaseBrowser", Scope::VHost),
         ("ListDatabaseBrowserSessions", Scope::Read),
         ("CloseDatabaseBrowserSessions", Scope::VHost),
+        // --- Tier 1: one-click apps (engine 0.4.0) ---
+        ("ListAppCatalog", Scope::Read),
+        ("InstallApp", Scope::VHost),
+        // vhost: the answer may carry the administrator password (once).
+        ("GetAppJob", Scope::VHost),
+        ("ListAppJobs", Scope::Read),
+        ("ListAppInstallations", Scope::Read),
+        ("RemoveAppInstallation", Scope::VHost),
+        ("ResetAppAdminPassword", Scope::VHost),
+        ("SetAppAutoUpdates", Scope::VHost),
     ]
     .into_iter()
     .collect()

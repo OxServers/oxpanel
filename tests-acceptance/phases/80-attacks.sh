@@ -6,6 +6,7 @@
 # DNS hosting and cascade deletion; section 16 (phases/attack/mail.sh) email;
 # section 17 (phases/attack/web.sh) the web tools (stream W, engine 0.4.0).
 # section 18 (phases/attack/dbbrowser.sh) the database browser.
+# section 19 (phases/attack/apps.sh) the one-click apps installer.
 #
 # How the phase tells "denied" from "a hole":
 #   * Every probe has an expected result. A probe that is OPEN where BLOCKED is
@@ -425,6 +426,10 @@ features_dbbrowser
 features_cascade
 check "the attacks on the features changed nothing outside the tenants (permissions, ACLs, labels)" test "$(snap)" = "$SNAP7"
 features_teardown
+
+# ------------------------------------------------------------------ 19. tier 1, stream A: one-click apps
+source "$A/apps.sh"
+features_apps
 
 # ------------------------------------------------------------------ wrap up
 echo "-- wrap up"

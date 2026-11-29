@@ -111,6 +111,12 @@ enum Cmd {
 }
 
 mod db_browser;
+    /// One-click applications (WordPress) in accounts' PHP sites.
+    #[command(subcommand)]
+    Apps(apps::AppsCmd),
+}
+
+mod apps;
 mod dns;
 mod mail;
 mod web;
@@ -597,6 +603,7 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Cmd::Mail(cmd) => mail::run_mail(&mut c, cmd).await?,
         Cmd::Web(cmd) => web::run_web(&mut c, cmd).await?,
         Cmd::DbBrowser(cmd) => db_browser::run_db_browser(&mut c, cmd).await?,
+        Cmd::Apps(cmd) => apps::run_apps(&mut c, cmd).await?,
     })
 }
 
@@ -1274,6 +1281,7 @@ fn print_host_extras(i: &pb::HostInfo) {
     if let Some(b) = &i.db_browser {
         db_browser::print_info(b);
     }
+    apps::print_host_apps(i);
 }
 
 /// One host certificate, as `key=value` lines.

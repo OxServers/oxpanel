@@ -76,6 +76,9 @@ pub enum DriftKind {
     DbBrowserConfigDrift,
     DbBrowserSessionDrift,
     OrphanDbBrowserAccount,
+    // --- Tier 1: one-click apps (engine 0.4.0) ---
+    AppInstallationDrift,
+    AppCacheDrift,
 }
 
 /// One difference between a record and the operating system.
@@ -156,6 +159,8 @@ pub struct HostInfo {
     pub login_banning: LoginBanning,
     /// The database browser (see [`crate::db_browser`]).
     pub db_browser: crate::db_browser::Info,
+    /// One-click apps: why installing is not possible, `None` when it is.
+    pub apps_unavailable: Option<String>,
 }
 
 /// Login banning: fail2ban with the jails install.sh writes.
@@ -316,6 +321,7 @@ impl HostService {
             public_ipv6: cfg.public_addresses().1,
             login_banning: login_banning(&self.ctx).await?,
             db_browser: crate::db_browser::info(&self.ctx).await?,
+            apps_unavailable: crate::apps::unavailable_reason(&self.ctx).await?,
         })
     }
 
@@ -380,6 +386,7 @@ impl HostService {
         crate::webtools::auth::drifts(&self.ctx, &vhosts, &mut out).await?;
         crate::webtools::error_pages::drifts(&self.ctx, &by_name, &vhosts, &mut out).await?;
         out.extend(crate::db_browser::drifts(&self.ctx).await?);
+        out.extend(crate::apps::drifts(&self.ctx).await?);
         Ok(out)
     }
 

@@ -142,6 +142,14 @@ fn main() -> ExitCode {
     {
         return run_files_worker(mode == files_worker::JOB_SUBCOMMAND, args.len());
     }
+    // `oxpanel-daemon app-worker`: the apps installer's worker, run as an
+    // account (never as root) on one request from standard input.
+    if args
+        .first()
+        .is_some_and(|a| a == oxpanel_daemon::apps::worker::SUBCOMMAND)
+    {
+        return run_app_worker(args.len());
+    }
     // `oxpanel-daemon dns-probe …` asks name servers what the daemon itself
     // cannot (it has no network); it runs unprivileged in a transient unit.
     if args
@@ -226,6 +234,17 @@ fn run_files_worker(job: bool, argc: usize) -> ExitCode {
     ExitCode::from(code)
 }
 
+/// The apps installer's worker: like the file manager's, it takes no
+/// arguments and refuses to run as root.
+fn run_app_worker(argc: usize) -> ExitCode {
+    if argc != 1 || nix::unistd::geteuid().is_root() || nix::unistd::getuid().is_root() {
+        return ExitCode::from(77);
+    }
+    nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o022));
+    let (mut input, mut output) = (std::io::stdin().lock(), std::io::stdout().lock());
+    ExitCode::from(oxpanel_daemon::apps::worker::serve(&mut input, &mut output))
+}
+
 async fn daemon() -> ExitCode {
     let cli = match parse_cli() {
         Ok(Some(cli)) => cli,
@@ -295,6 +314,12 @@ async fn resume_jobs(ctx: &Ctx, engine: &Engine) {
     }
     // Uploads abandoned for a day are removed now, and hourly from here on.
     engine.files().spawn_sweeper();
+    // App installations a restart interrupted are rolled back.
+    match engine.apps().resume_all().await {
+        Ok(0) => {}
+        Ok(n) => info!(jobs = n, "rolling back interrupted app installations"),
+        Err(e) => warn!(error = %e, "could not look at interrupted app installations"),
+    }
 }
 
 async fn run(cli: Cli) -> Result<(), Fatal> {
@@ -580,6 +605,22 @@ fn make_system(config: &mut Config) -> Result<Arc<dyn System>, Fatal> {
         b.package_nginx_file = dbb.join("nginx-default.d-phpMyAdmin.conf");
         b.pma_config = dbb.join("phpMyAdmin").join("config.inc.php");
         b.pma_dir = dbb.join("phpMyAdmin-files");
+        // The apps installer: its download account (the fake writes the
+        // downloads as this process) and its cache below the state directory.
+        let me = nix::unistd::geteuid().as_raw();
+        fake.add_user(OsUser {
+            name: config.apps.user.clone(),
+            uid: me,
+            gid: me,
+            home: "/".into(),
+            shell: bin::NOLOGIN.into(),
+        });
+        config.apps.dir = config.state_dir.join("dry-run-apps");
+        for dir in [config.apps.download_dir(), config.apps.verified_dir()] {
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                warn!(dir = %dir.display(), error = %e, "dry run: apps directory not created");
+            }
+        }
         warn!("DRY RUN: no accounts, files under /etc or services will be touched");
         return Ok(Arc::new(fake));
     }

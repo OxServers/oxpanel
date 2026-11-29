@@ -7,7 +7,7 @@ HERE=/work/tests-acceptance; WORK=/work
 source "$HERE/lib.sh"
 
 OUT="${OUT:-/out}"; CACHE="${CACHE:-/cache}"
-INSTALL="${INSTALL:-git}"; PHASES="${PHASES:-10 15 20 30 40 50 60 70 80 90}"; SOAK_N="${SOAK_N:-20}"
+INSTALL="${INSTALL:-git}"; PHASES="${PHASES:-10 15 20 24 30 40 50 60 70 80 90}"; SOAK_N="${SOAK_N:-20}"
 ACCEL="${ACCEL:-kvm}"; CONTINUE="${CONTINUE:-0}"; KEEP="${KEEP:-0}"; REFRESH_IMAGE="${REFRESH_IMAGE:-0}"
 GIT_URL="${GIT_URL:-}"; GIT_REF="${GIT_REF:-}"; RPM_DIR="${RPM_DIR:-/work/dist/rpms}"
 TARGET="${TARGET:-}"; TARGET_PORT="${TARGET_PORT:-22}"; TARGET_KEY="${TARGET_KEY:-}"; I_UNDERSTAND="${I_UNDERSTAND:-0}"
@@ -153,6 +153,7 @@ run_phase() { # <NN> → script name
     25) run_remote 25-product "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/25-product.sh" || rc=$?;;
     20) run_remote 20-integration "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/20-integration.sh" || rc=$?;;
     22) run_remote 22-tier1-web "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/22-tier1-web.sh" || rc=$?;;
+    24) run_remote 24-tier1-apps "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/24-tier1-apps.sh" || rc=$?;;
     30) run_remote 30-selinux "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/30-selinux.sh" || rc=$?;;
     40) run_remote 40-sandbox "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/40-sandbox.sh" || rc=$?;;
     50) run_remote 50-resume "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/50-resume.sh" || rc=$?;;
@@ -241,6 +242,7 @@ vm_scp "$HERE"/phases/*.sh /root/acc/phases/
 vm_scp "$HERE"/phases/attack /root/acc/phases/
 vm_scp "$HERE"/phases/product /root/acc/phases/
 vm_scp "$WORK/tests-integration/run-inside.sh" "$WORK/tests-integration/mail-client.py" "$WORK/tests-integration/db-browser-client.py" "$WORK/docs/HANDBOOK.md" "$WORK/install.sh" /root/acc/
+vm_scp "$WORK/tests-integration/fixtures" /root/acc/
 if [ "$INSTALL" = rpm ]; then
   ls "$RPM_DIR"/oxpanel-daemon-*.rpm >/dev/null 2>&1 || die "no RPMs in $RPM_DIR (run make rpm)"
   vm_scp "$RPM_DIR"/oxpanel-daemon-*.rpm /root/acc/rpms/

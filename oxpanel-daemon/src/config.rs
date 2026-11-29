@@ -136,6 +136,8 @@ pub struct Config {
     pub fail2ban_jail_dir: PathBuf,
     /// The database browser (`OXPANEL_DB_BROWSER_*`), see [`crate::db_browser`].
     pub db_browser: crate::db_browser::DbBrowserConfig,
+    /// One-click apps (`OXPANEL_APPS_*`), see [`crate::apps`].
+    pub apps: crate::apps::catalogue::AppsConfig,
 }
 
 /// Settings of scheduled tasks, per-site PHP settings and scheduled backups.
@@ -336,6 +338,7 @@ impl Default for Config {
             public_ipv6: None,
             fail2ban_jail_dir: PathBuf::from("/etc/fail2ban/jail.d"),
             db_browser: crate::db_browser::DbBrowserConfig::default(),
+            apps: crate::apps::catalogue::AppsConfig::default(),
         }
     }
 }
@@ -440,6 +443,7 @@ impl Config {
         c.essentials.read_env(&get)?;
         c.dns = crate::dns::DnsConfig::from_lookup(&get)?;
         c.mail = crate::mail::MailConfig::from_lookup(&get)?;
+        c.apps = crate::apps::catalogue::AppsConfig::from_lookup(&get)?;
         c.public_from_lookup(&get)?;
         c.db_browser = crate::db_browser::DbBrowserConfig::from_lookup(&get)?;
         c.validate()?;
@@ -1041,6 +1045,7 @@ pub(crate) fn sandbox_feature_paths(cfg: &mut Config, dir: &Path) {
     cfg.db_browser.package_nginx_file = dbb.join("nginx-default.d-phpMyAdmin.conf");
     cfg.db_browser.pma_config = dbb.join("phpMyAdmin").join("config.inc.php");
     cfg.db_browser.pma_dir = dbb.join("phpMyAdmin-files");
+    cfg.apps.dir = dir.join("apps");
     for d in [dir.join("sshd_config.d"), dir.join("run")] {
         std::fs::create_dir_all(&d).unwrap_or_else(|e| panic!("{}: {e}", d.display()));
     }
