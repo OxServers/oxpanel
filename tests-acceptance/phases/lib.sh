@@ -33,6 +33,29 @@ avc_dump() {
   journalctl -b -k --no-pager 2>/dev/null | grep 'avc:  denied' | tail -30 || true
 }
 phase_end() { if [ "$PHASE_FAILED" = 1 ]; then echo "PHASE_RESULT: FAIL"; exit 1; else echo "PHASE_RESULT: OK"; exit 0; fi; }
+# Nginx's reload is graceful and asynchronous: `systemctl reload` (and so an
+# engine RPC) returns once the signal is sent, and the old workers keep
+# answering until the new ones run — a fraction of a second, longer on a
+# small VM. ctl_settled runs oxpanel-ctl and, when Nginx was reloaded during
+# the call, waits (at most 10 s) until none of the workers from before is
+# still a running (not shutting-down) worker, so the next check sees the
+# configuration the call installed. Phases that check answers right after a
+# change use it as their `oxpanel-ctl` (see phase 22).
+nginx_reloads() { journalctl -b -u nginx --no-pager -o cat 2>/dev/null | grep -c '^Reloaded'; }
+nginx_workers() { pgrep -x -f 'nginx: worker process' | sort; }
+ctl_settled() {
+  local before reloads rc i
+  before="$(nginx_workers)"; reloads="$(nginx_reloads)"
+  command oxpanel-ctl "$@"; rc=$?
+  if [ "$(nginx_reloads)" != "$reloads" ]; then
+    for i in $(seq 1 100); do
+      [ -z "$(comm -12 <(echo "$before") <(nginx_workers))" ] && break
+      sleep 0.1
+    done
+  fi
+  return $rc
+}
+
 # A local ACME authority (Pebble, Let's Encrypt's test server, pinned as in
 # tests-integration/run-inside.sh) for the engine on this VM, never a real one.
 # pebble_up DAYS: certificates valid DAYS days (10: always due for renewal).

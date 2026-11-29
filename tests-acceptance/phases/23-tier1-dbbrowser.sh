@@ -19,6 +19,8 @@ rootsql() { mariadb --no-defaults --user=root --batch --raw --skip-column-names 
 dbc() { python3 "$DBC" "$@"; }
 temp_accounts() { rootsql "SELECT User FROM mysql.user WHERE User LIKE 'oxpanel\\_dbb\\_%'"; }
 export -f rootsql temp_accounts
+oxpanel-ctl() { ctl_settled "$@"; }
+export -f oxpanel-ctl ctl_settled nginx_reloads nginx_workers
 
 grep -q " $DBN\$" /etc/hosts || echo "127.0.0.1 $DBN" >> /etc/hosts
 check "the browser is off before it is asked for" bash -c 'oxpanel-ctl db-browser status | grep -q "^db_browser=false " && ! rpm -q phpMyAdmin >/dev/null'
@@ -58,8 +60,8 @@ check "the engine asks for it now" bash -c 'timeout 300 oxpanel-ctl cert auto ru
 eventually "the browser has its certificate and is available" 90 2 bash -c 'oxpanel-ctl db-browser status | grep -q "^db_browser=true available=true host_name=db.oxacc.test certificate_ready=true "'
 curl -sk https://localhost:15000/roots/0 > /root/acc/dbb-ca.pem
 export DBB_CAFILE=/root/acc/dbb-ca.pem
-check "HTTPS answers with a certificate of the authority, for the name" bash -c "curl -s -o /dev/null --cacert $DBB_CAFILE $BASE/oxpanel-signon.php"
-check "HTTP redirects to HTTPS" bash -c "curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Host: $DBN' http://127.0.0.1/x | grep -qx '301 https://$DBN/x'"
+eventually "HTTPS answers with a certificate of the authority, for the name" 40 0.5 bash -c "curl -s -o /dev/null --cacert $DBB_CAFILE $BASE/oxpanel-signon.php"
+eventually "HTTP redirects to HTTPS" 40 0.5 bash -c "curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Host: $DBN' http://127.0.0.1/x | grep -qx '301 https://$DBN/x'"
 check "TLS 1.1 is refused" bash -c "! echo | openssl s_client -connect 127.0.0.1:443 -servername $DBN -tls1_1 >/dev/null 2>&1"
 
 echo "-- two accounts, each with a database"
@@ -72,7 +74,7 @@ echo "-- sign-on"
 out="$(oxpanel-ctl db-browser open --tenant dba)"; echo "$out" | grep -v '^token='
 TOKEN="$(sed -n 's/^token=//p' <<<"$out")"; URL="$(sed -n 's/^url=//p' <<<"$out")"; SID="$(sed -n 's/^session=\([0-9a-f]*\) .*/\1/p' <<<"$out")"
 check "a session for dba: its two databases, a 43-character token" bash -c 'test ${#0} = 43 && grep -q "databases=dba_blog,dba_shop$" <<<"$1"' "$TOKEN" "$out"
-check "its temporary account holds exactly dba's databases" bash -c 'g="$(rootsql "SHOW GRANTS FOR '"'"'oxpanel_dbb_$0'"'"'@'"'"'localhost'"'"'")"; grep -qF "dba\\_shop" <<<"$g" && grep -qF "dba\\_blog" <<<"$g" && ! grep -q dbb <<<"$g" && ! grep -qE "GRANT OPTION|FILE|SUPER|ALL PRIVILEGES" <<<"$g"' "$SID"
+check "its temporary account holds exactly dba's databases" bash -c 'g="$(rootsql "SHOW GRANTS FOR '"'"'oxpanel_dbb_$0'"'"'@'"'"'localhost'"'"'")"; grep -qF "dba\\_shop" <<<"$g" && grep -qF "dba\\_blog" <<<"$g" && ! grep -q "ON \`dbb" <<<"$g" && ! grep -qE "GRANT OPTION|FILE|SUPER|ALL PRIVILEGES" <<<"$g"' "$SID"
 check "the token never reaches a log" bash -c '! journalctl -b --no-pager | grep -qF "$0" && ! grep -rqF "$0" /var/log/nginx' "$TOKEN"
 check "signing on opens phpMyAdmin (the token in a POST)" dbc signon "$URL" "$TOKEN" "$W/a.jar"
 check "phpMyAdmin shows only dba's databases" test "$(dbc databases "$BASE" "$W/a.jar" | tr '\n' ' ')" = "dba_blog dba_shop "

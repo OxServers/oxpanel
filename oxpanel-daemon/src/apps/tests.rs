@@ -581,6 +581,9 @@ async fn removal_deletes_files_trashes_the_database_and_is_repeatable() -> R {
     // Another account cannot remove alice's.
     std::fs::remove_file(h.docroot().join("keep.html"))?;
     let j = finished(&h, &h.apps.install(request("")).await?.job.id).await;
+    // The trashed database keeps its name: the next installation takes the
+    // next one, so restoring the trash never collides.
+    assert!(database_exists(&h, "alice_wp2") && !database_exists(&h, "alice_wp1"));
     assert_eq!(
         h.apps.remove("bob", &j.installation).await?,
         (false, String::new())

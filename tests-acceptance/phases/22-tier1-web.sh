@@ -16,6 +16,9 @@ loc() { local host="$1"; shift; curl -s -m 20 -o /dev/null -w '%{redirect_url}' 
 body() { local host="$1"; shift; curl -s -m 20 -H "Host: $host" "$@"; }
 code_is() { local want="$1"; shift; [ "$(code "$@")" = "$want" ]; }
 export -f code loc body code_is
+# Every change is checked right away: wait for Nginx's graceful reload (lib.sh).
+oxpanel-ctl() { ctl_settled "$@"; }
+export -f oxpanel-ctl ctl_settled nginx_reloads nginx_workers
 
 oxpanel-ctl tenant delete "$T" --cascade --confirm "$T" --wait >/dev/null 2>&1 || true
 check "create $T" ctl_ok '^created=true' oxpanel-ctl tenant create "$T"

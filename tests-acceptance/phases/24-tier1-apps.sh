@@ -112,10 +112,10 @@ oxpanel-ctl tenant resume wpaccb >/dev/null
 
 # --- quota exhaustion during the unpacking (the kernel's, not the estimate) ---
 if grep -q ' disk_quota=true ' <(oxpanel-ctl host info); then
-  oxpanel-ctl tenant create wpq --disk 64M --inodes 40 >/dev/null
+  oxpanel-ctl tenant create wpq --disk 64M --inodes 100 >/dev/null
   oxpanel-ctl vhost set wpq.test --tenant wpq --php >/dev/null
   # Fill the inode quota, then free five: too few for the release.
-  as_user wpq sh -c 'mkdir -p /home/wpq/fill; i=0; while touch /home/wpq/fill/f$i 2>/dev/null; do i=$((i+1)); [ $i -gt 100 ] && break; done; for j in 0 1 2 3 4; do rm -f /home/wpq/fill/f$j; done'
+  as_user wpq sh -c 'mkdir -p /home/wpq/fill; i=0; while touch /home/wpq/fill/f$i 2>/dev/null; do i=$((i+1)); [ $i -gt 300 ] && break; done; for j in 0 1 2 3 4; do rm -f /home/wpq/fill/f$j; done'
   out="$(app_install wpq wpq.test blog t)"
   check "the job fails on the account's quota (quota_insufficient)" grep -q 'state=failed .*code=quota_insufficient' <<<"$out"
   check "and leaves nothing: no folder, database, user or record" bash -c 'test ! -e /home/wpq/public_html/blog && ! oxpanel-ctl db list --tenant wpq | grep -q wpq_wp && ! oxpanel-ctl db user-list --tenant wpq | grep -q wpq_wp && test "$(oxpanel-ctl apps list --tenant wpq | head -1)" = "installations=0 max=10"'

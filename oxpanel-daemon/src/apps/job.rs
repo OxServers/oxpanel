@@ -323,8 +323,19 @@ async fn check_quota(svc: &AppService, t: &TenantRecord, archive: &std::path::Pa
 }
 
 /// `<account>_<suffix><n>` for both, the smallest `n` with neither a
-/// database nor a user of that name (record or server).
+/// database nor a user of that name (record or server), nor a database of
+/// that name in the account's trash (so restoring it later never collides
+/// with an installation's database).
 fn free_names(svc: &AppService, tenant: &Username, app: &App) -> Step<(DbName, DbName)> {
+    let trashed: Vec<String> = svc
+        .ctx
+        .store
+        .list_trash()
+        .map_err(Failure::from)?
+        .into_iter()
+        .filter(|t| t.tenant == tenant.as_str())
+        .map(|t| t.name)
+        .collect();
     for n in 1..=999u32 {
         let name = DbName::parse_for(
             &format!("{tenant}_{}{n}", app.db_suffix),
@@ -343,7 +354,8 @@ fn free_names(svc: &AppService, tenant: &Username, app: &App) -> Step<(DbName, D
                 .store
                 .load_db_user(&name)
                 .map_err(Failure::from)?
-                .is_some();
+                .is_some()
+            || trashed.iter().any(|t| t == name.as_str());
         if !taken {
             return Ok((name.clone(), name));
         }
