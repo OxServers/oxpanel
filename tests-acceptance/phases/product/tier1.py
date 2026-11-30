@@ -195,47 +195,66 @@ def database_browser(admin, cust):
 
 
 # ------------------------------------------------------------------ 6. WordPress
+def use_fixture():
+    """The offline release (tests-integration/fixtures/apps-wordpress) as the
+    engine's source; returns daemon.env as it was."""
+    shutil.rmtree(FIXTURE_DIR, ignore_errors=True)
+    D.sh("bash", FIXTURE_BUILD, FIXTURE_DIR, check_rc=True)
+    backup = open(DAEMON_ENV).read()
+    with open(DAEMON_ENV, "a") as f:
+        f.write(f"OXPANEL_APPS_WORDPRESS_SOURCE=file://{FIXTURE_DIR}/wordpress-fixture.tar.gz\n")
+    D.sh("systemctl", "restart", "oxpanel-daemon", check_rc=True)
+    return backup
+
+
+def install_once(cust):
+    """Start an installation through the panel and poll its job to the end."""
+    r = cust.post("/api/v1/accounts/alice/apps", {
+        "app": "wordpress", "site": SITE, "path": "blog", "site_title": "Tools blog",
+        "admin_user": "siteadmin", "admin_email": "owner@alice.test", "locale": "", "auto_updates": True})
+    D.check(r.status == 202 and r.body.get("id"), "panel: WordPress installation started (202 + job)", repr(r), fatal=True)
+    job_id = r.body["id"]
+    # The engine gives a download at most 10 minutes; poll a little longer.
+    for _ in range(400):
+        r = cust.get(f"/api/v1/accounts/alice/app-jobs/{job_id}")
+        if r.status == 200 and r.body.get("state") in ("succeeded", "failed"):
+            return job_id, r.body
+        time.sleep(2)
+    return job_id, {"state": "running", "detail": repr(r)[:300]}
+
+
 def wordpress(admin, cust):
     real = D.sh("curl", "-sSf", "-o", "/dev/null", "--max-time", "20",
                 "https://wordpress.org/latest.tar.gz.sha1").returncode == 0
     env_backup = None
-    if real:
-        D.info("WordPress source: the real wordpress.org release (reachable from this VM)")
-    else:
+    if not real:
         D.info("WordPress source: wordpress.org is not reachable from this VM; the offline fixture release instead")
-        shutil.rmtree(FIXTURE_DIR, ignore_errors=True)
-        D.sh("bash", FIXTURE_BUILD, FIXTURE_DIR, check_rc=True)
-        env_backup = open(DAEMON_ENV).read()
-        with open(DAEMON_ENV, "a") as f:
-            f.write(f"OXPANEL_APPS_WORDPRESS_SOURCE=file://{FIXTURE_DIR}/wordpress-fixture.tar.gz\n")
-        D.sh("systemctl", "restart", "oxpanel-daemon", check_rc=True)
+        env_backup = use_fixture()
     try:
         r = cust.get("/api/v1/apps")
         D.check(r.status == 200 and r.body.get("available") is True
                 and any(a.get("app") == "wordpress" for a in r.body.get("apps", [])),
                 "panel: the catalogue offers WordPress", repr(r))
-        r = cust.post("/api/v1/accounts/alice/apps", {
-            "app": "wordpress", "site": SITE, "path": "blog", "site_title": "Tools blog",
-            "admin_user": "siteadmin", "admin_email": "owner@alice.test", "locale": "", "auto_updates": True})
-        D.check(r.status == 202 and (r.body.get("id") or (r.body.get("job") or {}).get("id")),
-                "panel: WordPress installation started (202 + job)", repr(r), fatal=True)
-        job_id = r.body.get("id") or r.body["job"]["id"]
-        job = None
-        for _ in range(300):
-            r = cust.get(f"/api/v1/accounts/alice/app-jobs/{job_id}")
-            if r.status == 200 and r.body.get("state") in ("succeeded", "failed"):
-                job = r.body
-                break
-            time.sleep(2)
-        D.check(job is not None and job.get("state") == "succeeded", "the job reaches success",
-                json.dumps({k: v for k, v in (job or {}).items() if k != "admin_password"})[:600], fatal=True)
+        job_id, job = install_once(cust)
+        if real and job.get("state") == "failed" and job.get("code") == "download_failed":
+            D.info("WordPress source: the download from wordpress.org failed on this VM's network "
+                   f"({job.get('code')}); the engine cleaned up; the offline fixture release instead")
+            D.check(cust.get("/api/v1/accounts/alice/apps").body.get("count") == 0,
+                    "the failed job left no installation behind")
+            real = False
+            env_backup = use_fixture()
+            job_id, job = install_once(cust)
+        elif real:
+            D.info("WordPress source: the real wordpress.org release, downloaded on this VM")
+        D.check(job.get("state") == "succeeded", "the job reaches success",
+                json.dumps({k: v for k, v in job.items() if k != "admin_password"})[:600], fatal=True)
         password = job.get("admin_password")
         D.check(job.get("admin_password_state") == "included" and password,
                 "the administrator's password comes with the first answer after success", job.get("admin_password_state"))
         r = cust.get(f"/api/v1/accounts/alice/app-jobs/{job_id}")
         D.check(r.status == 200 and r.body.get("admin_password_state") == "already_returned"
-                and "admin_password" not in r.body, "and never again", repr({k: v for k, v in (r.body or {}).items()
-                                                                              if k != "admin_password"})[:300])
+                and "admin_password" not in r.body, "and never again",
+                repr({k: v for k, v in (r.body or {}).items() if k != "admin_password"})[:300])
         D.info(f"installed: version {job.get('version')} at {job.get('url')}")
         s, t = http("/blog/")
         D.check(s == "200", "the site answers with the installation's front page", f"{s} {t[-300:]}")
@@ -251,8 +270,8 @@ def wordpress(admin, cust):
             D.check("LOGIN OK" in t, "the one-time password signs in (fixture)", f"{s} {t[-200:]}")
         r = cust.get("/api/v1/accounts/alice/apps")
         inst = [i for i in r.body.get("installations", []) if i.get("managed") and i.get("site") == SITE] if r.status == 200 else []
-        D.check(len(inst) == 1 and inst[0].get("state") == "ready", "panel: the installation is listed, ready, with its version",
-                repr(r)[:400])
+        D.check(len(inst) == 1 and inst[0].get("state") == "ready",
+                "panel: the installation is listed, ready, with its version", repr(r)[:400])
         if not inst:
             return
         db = inst[0].get("database")
