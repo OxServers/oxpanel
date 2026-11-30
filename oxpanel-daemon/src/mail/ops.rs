@@ -230,9 +230,11 @@ enum Group {
 
 /// `local.d/worker-*.inc`: the files that decide Rspamd's listeners.
 fn is_rspamd_worker_file(path: &std::path::Path) -> bool {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.starts_with("worker-") && n.ends_with(".inc"))
+    path.extension().is_some_and(|e| e == "inc")
+        && path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("worker-"))
 }
 
 /// What changed, by server.
