@@ -18,6 +18,11 @@ reasoning behind each lives in the design records
   and no existing RPC changed behaviour: a panel 0.2.2 keeps working against
   engine 0.4.0 and simply does not show the new tools. In particular
   `ConfigureVirtualHost` keeps a site's web tools as they are.
+- **Detecting the tools.** An engine has all six tools exactly when
+  `HostInfo.web_tool_limits` is present: engine 0.4.0 and every later engine
+  always set it (together with `db_browser`, and a non-empty `apps_detail`),
+  an older engine never does — a sound and stable test, so no separate
+  capability field is added.
 - **Scopes.** No new scope. Looking needs `read`; a customer's change to its
   own site or account (including opening the database browser and installing
   an application, which reach the account's own data) needs `vhost`.

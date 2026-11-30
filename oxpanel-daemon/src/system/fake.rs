@@ -965,6 +965,33 @@ impl System for FakeSystem {
                     Err(e) => output(program, 1, "", &format!("mkdir: {e}")),
                 }
             }
+            // `rm [-f|-rf] -- PATH…` really removes (like mkdir above really
+            // creates), so the dry run's files follow what the engine asked.
+            bin::RM => {
+                let recursive = args
+                    .iter()
+                    .map(|a| a.to_string_lossy())
+                    .take_while(|a| a != "--")
+                    .any(|a| a.starts_with('-') && a.contains('r'));
+                let targets = args.iter().skip_while(|a| *a != "--").skip(1);
+                let mut failed = None;
+                for t in targets {
+                    let r = if recursive {
+                        std::fs::remove_dir_all(t)
+                    } else {
+                        std::fs::remove_file(t)
+                    };
+                    match r {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => failed = Some(format!("rm: {}: {e}", t.to_string_lossy())),
+                    }
+                }
+                match failed {
+                    None => output(program, 0, "", ""),
+                    Some(msg) => output(program, 1, "", &msg),
+                }
+            }
             // The OxPanel policy module is loaded unless a test says otherwise.
             bin::SEMODULE => {
                 let listing = if i.missing.contains(&bin::SEMODULE) { "abrt\nzebra\n" } else { "abrt\noxpanel\nzebra\n" };

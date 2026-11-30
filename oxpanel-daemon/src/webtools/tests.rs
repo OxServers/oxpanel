@@ -1225,6 +1225,19 @@ async fn error_pages_are_written_as_the_account_and_readable_by_the_web_server()
         programs,
         [bin::NGINX, bin::SYSTEMCTL, bin::RM, bin::SYSTEMD_RUN]
     );
+    assert!(
+        !file.exists(),
+        "the page is gone (the fake OS removes, as the dry run does)"
+    );
+    // Resetting a code that has no page changes nothing and says so (the
+    // contract: `changed` false), and Nginx is neither tested nor reloaded.
+    h.sys.clear_calls();
+    let (pages, changed) = h.web.reset_error_page("example.com", 404).await?;
+    assert!(!changed);
+    assert_eq!(pages.iter().map(|p| p.code).collect::<Vec<_>>(), vec![503]);
+    assert!(h.sys.calls_to(bin::NGINX).is_empty());
+    let (_, changed) = h.web.reset_error_page("example.com", 500).await?;
+    assert!(!changed, "a code that never had a page");
     Ok(())
 }
 

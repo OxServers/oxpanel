@@ -616,8 +616,12 @@ fn make_system(config: &mut Config) -> Result<Arc<dyn System>, Fatal> {
             shell: bin::NOLOGIN.into(),
         });
         config.apps.dir = config.state_dir.join("dry-run-apps");
-        for dir in [config.apps.download_dir(), config.apps.verified_dir()] {
-            if let Err(e) = std::fs::create_dir_all(&dir) {
+        // The modes the package's tmpfiles.d gives them (Reconcile checks them).
+        for (dir, mode) in [
+            (config.apps.download_dir(), 0o700),
+            (config.apps.verified_dir(), 0o755),
+        ] {
+            if let Err(e) = oxpanel_daemon::fsutil::ensure_dir(&dir, mode) {
                 warn!(dir = %dir.display(), error = %e, "dry run: apps directory not created");
             }
         }

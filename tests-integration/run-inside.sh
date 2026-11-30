@@ -1512,6 +1512,7 @@ check "the dry-run daemon runs without root and opens its socket" test -S "$DRY/
 check "an unprivileged client creates a tenant in it" grep -q '^created=true' <(dry oxpanel-ctl tenant create dryt --memory 64M)
 check "and a virtual host" grep -q '^changed=true' <(dry oxpanel-ctl vhost set dry.test --tenant dryt)
 check "the fake host reports the dry-run flag" grep -q ' dry_run=true' <(dry oxpanel-ctl host info)
+check_not "a fresh dry run has the apps cache as the package makes it (no APP_CACHE_DRIFT)" grep -q APP_CACHE <(dry oxpanel-ctl host reconcile)
 check "email works in the dry run: a mail domain" grep -q '^created=true' <(dry oxpanel-ctl mail domain-set dry.test --tenant dryt)
 check "and a mailbox" grep -q '^created=true' <(echo 'Lantern-Pass-9182' | dry oxpanel-ctl mail mailbox-set info@dry.test --tenant dryt --password)
 check "and its listing" grep -q '^mailbox=info@dry.test ' <(dry oxpanel-ctl mail mailbox-list dry.test --tenant dryt)
