@@ -3,7 +3,7 @@
 # 0.2.0 (without email; OLD_REF=v0.2.0, the default), 0.3.0 (OLD_REF=v0.3.0:
 # email is then set up here with 0.3.0's own installer, and the email limits it
 # held must come through the upgrade as the 0.3.1 migration says) or 0.3.1
-# (OLD_REF=v0.3.1: email with its installer, the filter's resolver included;
+# (OLD_REF=v0.3.1, or v0.3.2: email with its installer, the filter's resolver included;
 # email, the resolver and every limit must come through exactly as they were).
 # Here: tenants and sites are created with it (static, PHP, Node.js), then the
 # release's install.sh upgrades the host. The tenants must survive with the same
