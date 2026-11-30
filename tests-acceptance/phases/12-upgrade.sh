@@ -114,7 +114,7 @@ ok "install.sh upgraded the host ($(( $(date +%s) - start ))s)"
 NEWV=$(rpm -q --qf '%{VERSION}-%{RELEASE}' oxpanel-daemon)
 check "the engine package changed ($OLDV -> $NEWV)" test "$OLDV" != "$NEWV"
 check "the installer says what it upgraded" bash -c "grep -q 'oxpanel-daemon $OLDV -> $NEWV' upgrade.log"
-check "the new engine runs" bash -c 'oxpanel-daemon --version | grep -q "0\.3\."'
+check "the new engine runs" bash -c 'oxpanel-daemon --version | grep -qF " $0"' "${NEWV%%-*}"
 eventually "the daemon is active after the upgrade" 30 1 daemon_active
 check "the daemon's journal has no errors since the upgrade" bash -c '! journalctl -u oxpanel-daemon --since "-5min" -p err --no-pager | grep -q oxpanel-daemon'
 
