@@ -228,6 +228,13 @@ enum Group {
     Gid(u32),
 }
 
+/// `local.d/worker-*.inc`: the files that decide Rspamd's listeners.
+fn is_rspamd_worker_file(path: &std::path::Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("worker-") && n.ends_with(".inc"))
+}
+
 /// What changed, by server.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]
@@ -236,6 +243,9 @@ pub struct Changed {
     pub dovecot: bool,
     pub dovecot_auth: bool,
     pub rspamd: bool,
+    /// Rspamd's worker files (its listeners) changed: it is restarted, not
+    /// reloaded (see [`reload`]).
+    pub rspamd_listeners: bool,
     pub policy: bool,
     pub nginx: bool,
     pub webmail: bool,
@@ -249,6 +259,9 @@ impl Changed {
             dovecot: true,
             dovecot_auth: true,
             rspamd: true,
+            // Only after an interrupted apply (the one caller): what was
+            // written before the crash may have been the worker files.
+            rspamd_listeners: true,
             policy: true,
             nginx: true,
             webmail: true,
@@ -660,10 +673,13 @@ pub async fn apply(ctx: &Ctx) -> Result<Changed> {
     c.dovecot |= write(ctx, &conf).await?;
     c.dovecot_auth |= write_all(ctx, &auth).await?;
     c.dovecot_auth |= sieve_files(ctx, &m).await?;
-    let rspamd: Vec<File> = render::rspamd_files(cfg)?
+    let (workers, rspamd): (Vec<File>, Vec<File>) = render::rspamd_files(cfg)?
         .into_iter()
         .map(|(name, text)| file(cfg.rspamd_dir.join(name), text, 0o644, None))
-        .collect();
+        .partition(|f| is_rspamd_worker_file(&f.path));
+    let workers_changed = write_all(ctx, &workers).await?;
+    c.rspamd_listeners |= workers_changed;
+    c.rspamd |= workers_changed;
     c.rspamd |= write_all(ctx, &rspamd).await?;
     c.resolver |= resolver_files(ctx).await?;
     c.rspamd |= dkim_files(ctx, &m).await?;
@@ -733,16 +749,21 @@ pub async fn reload(ctx: &Ctx, c: Changed) -> Result<()> {
             .run_ok(systemctl(ctx).args(["reload-or-restart", "--", unit]))
             .await?;
     }
-    // Rspamd is restarted, never reloaded: its main process keeps the
-    // listening sockets it opened when it started, so a reload does not drop
-    // the TCP listeners of the package's default configuration (found with
-    // rspamd 4.3.1, which a fresh host gets enabled and already running:
-    // 11332-11334 stayed open on the loopback after the engine's
-    // configuration said "UNIX socket only"). A restart is rare (the
-    // filter's files changed) and Postfix tempfails the few seconds.
-    if c.rspamd {
+    // Rspamd's main process keeps the listening sockets it opened when it
+    // started: a reload does not drop the TCP listeners of the package's
+    // default configuration (found with rspamd 4.3.1, which a fresh host gets
+    // enabled and already running: 11332-11334 stayed open on the loopback
+    // after the engine's configuration said "UNIX socket only"). So when its
+    // worker files change it is restarted; every other change (maps, DKIM
+    // selectors) is a reload, so a burst of changes never runs into
+    // systemd's start limit.
+    if c.rspamd_listeners {
         ctx.sys
             .run_ok(systemctl(ctx).args(["restart", "--", RSPAMD_SERVICE]))
+            .await?;
+    } else if c.rspamd {
+        ctx.sys
+            .run_ok(systemctl(ctx).args(["reload-or-restart", "--", RSPAMD_SERVICE]))
             .await?;
     }
     if c.nginx {

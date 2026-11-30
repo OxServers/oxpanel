@@ -274,21 +274,16 @@ async fn setting_up_a_domain_runs_exactly_these_commands() {
         .filter(|a| a.len() == 3 && a[0] == "reload-or-restart" && a[1] == "--")
         .map(|a| a[2].clone())
         .collect();
-    assert_eq!(units, [ops::POSTFIX_SERVICE]);
-    // Rspamd is restarted, never reloaded: a reload keeps the listeners its
-    // main process opened at start (the package's TCP ports 11332-11334).
-    let restarted: Vec<Vec<String>> = h
-        .argvs(bin::SYSTEMCTL)
-        .into_iter()
-        .filter(|a| a.iter().any(|x| x == ops::RSPAMD_SERVICE))
-        .collect();
-    assert_eq!(
-        restarted,
-        [vec![
-            "restart".to_owned(),
-            "--".to_owned(),
-            ops::RSPAMD_SERVICE.to_owned()
-        ]]
+    assert_eq!(units, [ops::POSTFIX_SERVICE, ops::RSPAMD_SERVICE]);
+    // A map change reloads Rspamd; only a change of its worker files (its
+    // listeners) restarts it, so a burst of changes never hits systemd's
+    // start limit.
+    assert!(
+        !h.argvs(bin::SYSTEMCTL)
+            .iter()
+            .any(|a| a[0] == "restart" && a.iter().any(|x| x == ops::RSPAMD_SERVICE)),
+        "{:?}",
+        h.argvs(bin::SYSTEMCTL)
     );
     // Setting the same again changes nothing and reloads nothing.
     h.sys.clear_calls();
@@ -2136,4 +2131,44 @@ async fn without_the_setting_the_resolver_is_left_alone() {
         .argvs(bin::SYSTEMCTL)
         .iter()
         .any(|a| a.iter().any(|x| x == ops::RESOLVER_SERVICE)));
+}
+
+#[tokio::test]
+async fn rspamd_is_restarted_when_its_listeners_change_and_reloaded_otherwise() {
+    let h = harness().await;
+    let rspamd_calls = |h: &H| -> Vec<String> {
+        h.argvs(bin::SYSTEMCTL)
+            .into_iter()
+            .filter(|a| a.iter().any(|x| x == ops::RSPAMD_SERVICE))
+            .map(|a| a[0].clone())
+            .collect()
+    };
+    // A worker file differs (a fresh host: the package's own listeners):
+    // a reload would keep the old sockets open, so it is a restart.
+    std::fs::write(
+        h.cfg().rspamd_dir.join("local.d/worker-proxy.inc"),
+        "bind_socket = \"localhost:11332\";\n",
+    )
+    .unwrap();
+    h.sys.clear_calls();
+    {
+        let _g = h.ctx.lock.lock().await;
+        ops::apply(&h.ctx).await.unwrap();
+    }
+    assert_eq!(rspamd_calls(&h), ["restart"]);
+    // Another file of the filter only: a reload.
+    std::fs::remove_file(h.cfg().rspamd_dir.join("local.d/options.inc")).unwrap();
+    h.sys.clear_calls();
+    {
+        let _g = h.ctx.lock.lock().await;
+        ops::apply(&h.ctx).await.unwrap();
+    }
+    assert_eq!(rspamd_calls(&h), ["reload-or-restart"]);
+    // Nothing changed: nothing at all.
+    h.sys.clear_calls();
+    {
+        let _g = h.ctx.lock.lock().await;
+        ops::apply(&h.ctx).await.unwrap();
+    }
+    assert!(rspamd_calls(&h).is_empty());
 }
