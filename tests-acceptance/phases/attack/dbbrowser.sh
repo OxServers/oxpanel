@@ -27,6 +27,9 @@ features_dbbrowser() {
   local name base url out vt vt2 vsid at asid acc vacc ticket2 page c p
   name="$(oxpanel-ctl db-browser status | sed -n 's/.* host_name=\([^ ]*\) .*/\1/p')"; base="https://$name"
   export DBB_CAFILE=/root/acc/dbb-ca.pem
+  # Phase 23 named the browser in /etc/hosts; a reboot since (phase 60) lets
+  # cloud-init write that file again.
+  grep -q " $name\$" /etc/hosts || echo "127.0.0.1 $name" >> /etc/hosts
   dbbc() { python3 "$DBB_CLIENT" "$@"; }
   check "attacker: database attack3_db" run_ok oxpanel-ctl db create attack3_db --tenant attack3
   # The victim's session, signed in, and a second one never claimed.
