@@ -193,6 +193,9 @@ if [ "$1" -eq 0 ] && /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/semodu
   account, checksum verified, unpacked and installed as the customer's
   account; installations listed, removed, administrator password reset,
   automatic updates switched.
+- Email: Rspamd is restarted (not reloaded) when its listeners change, so
+  the TCP ports of the package's default configuration close on hosts where
+  Rspamd was already running (seen with rspamd 4.3.1).
 * Sun Nov 15 2026 OxPanel contributors - 0.3.1-1
 - Email limits: the host's default sending limits are low (30 recipients an
   hour per account, 20 per mailbox) and set with SetMailDefaults or

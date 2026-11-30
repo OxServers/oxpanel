@@ -2177,7 +2177,11 @@ need php-cli, curl, MariaDB and php-mysqlnd; `host info` says
 `apps_available=false` with the reason until they are there. Panel 0.2.2 keeps
 working against engine 0.4.0 (it does not show the new tools); the acceptance
 rig proves the upgrade (`INSTALL=upgrade`, from 0.3.2) and the old panel
-(`INSTALL=product`).
+(`INSTALL=product`). Email: the engine now restarts Rspamd (instead of
+reloading it) when the filter's worker files change; a host where Rspamd was
+already running when email was switched on (rspamd 4.3.1 keeps its old
+listeners across a reload) loses the loopback ports 11332-11334 at the next
+change, or at once with `sudo systemctl restart rspamd`.
 
 **Uninstall the engine, keep the tenants:** `sudo ./install.sh --uninstall` (asks first;
 `--yes` to skip the question). It removes the engine package (and the panel package, if
