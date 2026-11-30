@@ -66,16 +66,18 @@ case "$INSTALL" in
     printf '[Service]\nEnvironment=OXPANEL_MAIL_PORT25_CHECK=off\nEnvironment=OXPANEL_ACME_DIRECTORY_URL=https://127.0.0.1:9/directory\n' \
       > /etc/systemd/system/oxpanel-daemon.service.d/50-acceptance-offline.conf
     info "test host: OXPANEL_MAIL_PORT25_CHECK=off and the ACME directory at https://127.0.0.1:9/ (unit drop-in)"
-    # Email on from the start (install.sh --mail, which needs EPEL; ClamAV off).
-    MAILF=(--mail --mail-hostname mail.oxacc.test --no-mail-antivirus)
+    # Email on from the start (install.sh --mail, which needs EPEL; ClamAV off),
+    # and the database browser (engine 0.4.0; phase 25 drives it through the panel).
+    MAILF=(--mail --mail-hostname mail.oxacc.test --no-mail-antivirus --db-browser --db-browser-hostname db.oxacc.test)
     start=$(date +%s)
     bash release/install.sh --yes --fail2ban --enable-epel "${MAILF[@]}" > install-1.log 2>&1; rc=$?
     # The log printed here must not show the password: keep it out of the phase log too.
     echo "--- install-1.log (password line masked) ---"; sed 's/\(one-time password: *\).*/\1<masked>/' install-1.log; echo "---------------------"
     [ "$rc" = 0 ] || fail "install.sh exited $rc (see above)"
     ok "install.sh --yes with the bundled panel ran clean ($(( $(date +%s) - start ))s)"
-    check "every stage ran, the panel's and email's included" bash -c 'for s in preflight nodejs engine selinux nginx mariadb php panel daemon dns mail panelweb firewall fail2ban quota verify; do grep -q "^\[$s\]" install-1.log || { echo "stage $s missing"; exit 1; }; done'
+    check "every stage ran, the panel's and email's included" bash -c 'for s in preflight nodejs engine selinux nginx mariadb php panel daemon dns mail db-browser panelweb firewall fail2ban quota verify; do grep -q "^\[$s\]" install-1.log || { echo "stage $s missing"; exit 1; }; done'
     check "email is on (the engine reports it)" bash -c 'oxpanel-ctl mail host | grep -q "^enabled=true host_name=mail.oxacc.test "'
+    check "the database browser is on, waiting for its certificate (--db-browser)" bash -c 'rpm -q phpMyAdmin >/dev/null && oxpanel-ctl db-browser status | grep -q "^db_browser=true .*host_name=db.oxacc.test"'
     check "ClamAV is not installed (antivirus off)" bash -c '! rpm -q clamd >/dev/null 2>&1'
     check "firewalld opened the mail services (25, 465, 587, IMAPS, POP3S)" bash -c 'for s in smtp smtps smtp-submission imaps pop3s; do firewall-cmd -q --query-service=$s || exit 1; done'
     check "the run reports success" grep -q '^RESULT: ok changes=[1-9]' install-1.log

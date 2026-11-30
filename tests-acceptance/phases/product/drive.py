@@ -28,6 +28,7 @@ import time
 import urllib.parse
 
 import mail as mail_drive
+import tier1 as T1
 import usability as U
 
 FAILED = 0
@@ -543,6 +544,7 @@ def main():
     url, admin_user, admin_temp = sys.argv[1:4]
     mail_drive.bind(sys.modules[__name__])
     U.bind(sys.modules[__name__])
+    T1.bind(sys.modules[__name__])
     pw = {"admin": "Admin-acceptance-passphrase-1", "reseller": "Reseller-acceptance-pass-1",
           "customer": "Customer-acceptance-pass-1"}
     rss0 = None
@@ -828,6 +830,9 @@ echo "php-ok ", PHP_VERSION, " uid=", getmyuid(), " euid=", function_exists('pos
                or e.get("actor_name") == "spoof-probe-user"]
     check(entries and all(e.get("ip") != "203.0.113.77" for e in entries),
           "the audit log records the real client address, not the forged one", json.dumps(entries)[:400])
+
+    # ------------------------------------------------------------ tier 1 tools (phases/product/tier1.py)
+    T1.drive_tier1(url, admin, cust)
 
     # ------------------------------------------------------------ usage
     r = cust.get("/api/v1/accounts/alice/usage")
