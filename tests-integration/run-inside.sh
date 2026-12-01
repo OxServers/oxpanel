@@ -3216,10 +3216,12 @@ if [ -n "$APPFIX" ] && [ -x /usr/bin/php ] && [ -x /usr/sbin/php-fpm ] && [ -x /
   check "a traversal path is refused" grep -q 'InvalidArgument' <(oxpanel-ctl apps install --tenant wpa --domain wpa.test --path ../x --title t --admin-user a --admin-email a@wpa.test 2>&1 || true)
   check "the refusals created nothing" bash -c 'test "$(oxpanel-ctl apps list --tenant wpa | head -1)" = "installations=1 max=10" && ! oxpanel-ctl db list --tenant wpa | grep -q wpa_wp2'
   # Into the document root itself of another account's site.
+  # (On the acceptance VM an earlier phase may have cached other releases.)
+  cached="$(ls /var/lib/oxpanel-apps/verified | wc -l)"
   out="$(oxpanel-ctl apps install --tenant wpb --domain wpb.test --title "B site" --admin-user b-admin --admin-email b@wpb.test 2>&1)"
   check "an installation into the document root itself" grep -q ' state=succeeded ' <<<"$out"
   check "served at the site's root" body_eventually wpb.test / "FIXTURE-WP B site http://wpb.test"
-  check "the cache was reused (one release, one checksum)" test "$(ls /var/lib/oxpanel-apps/verified | wc -l)" = 1
+  check "the cache was reused (the same release, no second copy)" bash -c 'test "$(ls /var/lib/oxpanel-apps/verified | wc -l)" = "$0" && test -f "/var/lib/oxpanel-apps/verified/$(cut -c1-40 "$1").tar.gz"' "$cached" "$APPSRC/wordpress-fixture.tar.gz.sha1"
   # A failure is rolled back: a source whose checksum does not match.
   echo 0000000000000000000000000000000000000000 > "$APPSRC/wordpress-fixture.tar.gz.sha1"
   rm -f /var/lib/oxpanel-apps/verified/*.tar.gz
