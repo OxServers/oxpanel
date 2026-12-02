@@ -214,6 +214,11 @@ def install_once(cust):
         "admin_user": "siteadmin", "admin_email": "owner@alice.test", "locale": "", "auto_updates": True})
     D.check(r.status == 202 and r.body.get("id"), "panel: WordPress installation started (202 + job)", repr(r), fatal=True)
     job_id = r.body["id"]
+    # InstallApp waits up to 2 s for its job: a fast one (the offline
+    # fixture) has already succeeded, and that answer is the first after
+    # success, the one that carries the password.
+    if r.body.get("state") in ("succeeded", "failed"):
+        return job_id, r.body
     # The engine gives a download at most 10 minutes; poll a little longer.
     for _ in range(400):
         r = cust.get(f"/api/v1/accounts/alice/app-jobs/{job_id}")
