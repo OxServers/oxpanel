@@ -1357,3 +1357,42 @@
   unit error app_codes_are_prefixes_and_map_to_their_status
   it grpc_surface every_rpc_has_a_scope_decision
   sh tests-acceptance/phases/24-tier1-apps.sh and its installations cannot be changed
+
+[Web tools] Scripts never run in upload folders
+  unit webtools/tests folder_rules_render_before_php_and_inside_protected_folders
+  unit webtools/tests new_sites_start_with_scripts_off_in_wordpress_uploads
+  unit webtools/tests folder_lists_through_the_service
+  it tier1_properties hostile_records_cannot_change_a_server_block
+  sh tests-integration/run-inside.sh a script in wp-content/uploads is refused (403), never run
+  sh tests-integration/run-inside.sh --apply switches it on and keeps the folders
+  sh tests-acceptance/phases/12-upgrade.sh the old site keeps scripts in upload folders
+  sh tests-acceptance/phases/12-upgrade.sh --apply switches every old site on
+[Web tools] Blocked paths
+  unit webtools/folders blocked_paths_name_a_folder_or_a_file
+  unit webtools/tests folder_lists_through_the_service
+  sh tests-integration/run-inside.sh a blocked folder answers 403
+  sh tests-integration/run-inside.sh and every way into it
+[Web tools] Application folders
+  unit webtools/tests folder_rules_render_before_php_and_inside_protected_folders
+  unit webtools/tests the_installer_sets_up_the_site_and_removal_takes_its_folder_back
+  unit apps/tests install_end_to_end_places_the_release_as_planned
+  sh tests-integration/run-inside.sh now it goes to /blog/index.php
+  sh tests-acceptance/phases/24-tier1-apps.sh the first post answers 200 at its pretty link
+[Web tools] Paths never shadow each other
+  unit webtools/folders layouts_where_a_location_would_shadow_another_are_refused
+  unit webtools/tests folder_lists_through_the_service
+  it crash_safety_tier1 web_tools_survive_interruption_at_every_command
+  sh tests-integration/run-inside.sh a protected folder inside a blocked folder is refused (path_conflict)
+[Virtual hosts (Nginx)] `/.well-known/` files
+  unit webtools/tests well_known_files_are_static_for_every_site
+  sh tests-integration/run-inside.sh well-known files are served
+  sh tests-integration/run-inside.sh but never a script or its source there
+  sh tests-acceptance/phases/12-upgrade.sh every site's file has the /.well-known/ location now
+[Scheduled tasks] On the minute
+  unit task tasks_on_the_minute_need_the_accounts_allowance
+  sh tests-integration/run-inside.sh its timer starts at second 0, without the random delay
+  sh tests-acceptance/phases/26-laravel.sh each run started in the first seconds of its minute
+[PHP (per-tenant PHP-FPM)] Applications above the document root
+  sh tests-acceptance/phases/26-laravel.sh PHP-FPM wrote the log in storage/logs, as the account
+  sh tests-acceptance/phases/26-laravel.sh PHP-FPM creates, renames, truncates and deletes log files in storage/logs
+  sh tests-acceptance/phases/26-laravel.sh it ran and removed the compiled file
