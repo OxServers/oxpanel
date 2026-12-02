@@ -1523,6 +1523,9 @@ echo '<p>x</p>' > /tmp/oxpanel-dry-page.html; chmod 644 /tmp/oxpanel-dry-page.ht
 check "an error page" grep -q 'present=true' <(dry oxpanel-ctl web error-page-set dry.test 404 --file /tmp/oxpanel-dry-page.html)
 rm -f /tmp/oxpanel-dry-page.html
 check "an IP blocklist" grep -q '^blocked=1 of 500' <(dry oxpanel-ctl web ip-block-set dry.test --entry 192.0.2.0/24)
+check "engine 0.5.0 in the dry run: blocked paths" grep -q '^blocked=1 of 100 changed=true' <(dry oxpanel-ctl web blocked-set dry.test --folder /private)
+check "an application folder" grep -q '^app-folder /blog$' <(dry oxpanel-ctl web app-folders-set dry.test --folder /blog)
+check "a script-free folder" grep -q '^no-scripts /files$' <(dry oxpanel-ctl web no-scripts-set dry.test --folder /files)
 check "the dry run's password files stay below its directory" bash -c "ls '$DRY'/nginx/oxpanel-auth/dry.test/*.htpasswd >/dev/null && test ! -e /etc/nginx/oxpanel-auth/dry.test"
 check "the dry run's mail files stay below its state directory" bash -c "test -f '$DRY/state/dry-run-mail/postfix/main.cf' && ! grep -q dry.test /etc/postfix/oxpanel/* 2>/dev/null"
 check "the records are written under the dry-run state directory" test -f "$DRY/state/tenants/dryt.json"
@@ -3251,6 +3254,92 @@ if [ -n "$APPFIX" ] && [ -x /usr/bin/php ] && [ -x /usr/sbin/php-fpm ] && [ -x /
 else
   echo "skip - php-cli, php-fpm, php-mysqlnd, MariaDB or the fixture is missing"
 fi
+
+echo "== site fixes (engine 0.5.0): scripts in upload folders, blocked paths, application folders, /.well-known, tasks on the minute"
+SF=sfx.oxtest
+sf_code() { curl -s -o /dev/null -w '%{http_code}' -H "Host: $SF" --path-as-is "http://127.0.0.1$1"; }
+sf_eventually() { local want="$1" path="$2" i; for i in $(seq 1 50); do [ "$(sf_code "$path")" = "$want" ] && return 0; sleep 0.1; done; sf_code "$path"; return 1; }
+export -f sf_code; export SF
+oxpanel-ctl tenant create sfx >/dev/null
+sf_php=
+if [ -x /usr/sbin/php-fpm ]; then sf_php=--php; fi
+check "a site for the fixes" grep -q '^changed=true' <(oxpanel-ctl vhost set "$SF" --tenant sfx $sf_php)
+check "a new site starts with scripts off in WordPress upload folders" grep -q '^wordpress_uploads=no-scripts$' <(oxpanel-ctl web no-scripts "$SF")
+R=/home/sfx/public_html
+as_user sfx sh -c "mkdir -p $R/wp-content/uploads/2026/12 $R/blog/wp-content/uploads $R/files.d $R/private/sub $R/blog/wp-admin $R/.well-known/.hidden $R/static
+  echo '<?php echo \"ROOT \".\$_SERVER[\"REQUEST_URI\"];' > $R/index.php
+  echo '<?php echo \"BLOG \".\$_SERVER[\"REQUEST_URI\"];' > $R/blog/index.php
+  echo '<?php echo \"ADMIN\";' > $R/blog/wp-admin/a.php
+  for f in $R/wp-content/uploads/2026/12/shell.php $R/blog/wp-content/uploads/shell.php $R/files.d/x.php $R/private/x.php $R/static/ok.php; do echo '<?php echo \"RAN\";' > \$f; done
+  echo picture > $R/wp-content/uploads/2026/12/a.jpg
+  echo secret > $R/private/sub/s.txt; echo dump > $R/dump.sql; echo keep > $R/dump.sql.txt
+  echo 'Contact: mailto:security@sfx.oxtest' > $R/.well-known/security.txt
+  echo '<?php echo \"WK\";' > $R/.well-known/x.php; echo hidden > $R/.well-known/.hidden/h.txt"
+check "static files in an upload folder are served" sf_eventually 200 /wp-content/uploads/2026/12/a.jpg
+if [ -n "$sf_php" ]; then
+  check "a script in wp-content/uploads is refused (403), never run" bash -c '[ "$(sf_code /wp-content/uploads/2026/12/shell.php)" = 403 ] && ! curl -s -H "Host: $SF" http://127.0.0.1/wp-content/uploads/2026/12/shell.php | grep -q RAN'
+  check "also in a WordPress in a folder" test "$(sf_code /blog/wp-content/uploads/shell.php)" = 403
+  check "and through odd spellings" bash -c 'for p in /wp-content//uploads/2026/12/shell.php /wp-content/uploads/./2026/12/shell.php /wp-content/%75ploads/2026/12/shell.php /x/../wp-content/uploads/2026/12/shell.php; do [ "$(sf_code $p)" = 403 ] || { echo "$p: $(sf_code $p)"; exit 1; }; done'
+  check "PHP elsewhere still runs" bash -c 'curl -s -H "Host: $SF" http://127.0.0.1/static/ok.php | grep -qx RAN'
+fi
+check "a script-free folder" grep -q '^no-scripts /files.d note=uploads$' <(oxpanel-ctl web no-scripts-set "$SF" --folder '/files.d/=uploads')
+if [ -n "$sf_php" ]; then
+  check "a script there is refused" sf_eventually 403 /files.d/x.php
+fi
+check "blocked paths are set" grep -q '^blocked=2 of 100 changed=true' <(oxpanel-ctl web blocked-set "$SF" --folder /private --file /dump.sql)
+check "a blocked folder answers 403" sf_eventually 403 /private/sub/s.txt
+check "and every way into it" bash -c 'for p in /private /private/ /private/x.php /%70rivate/sub/s.txt //private/sub/s.txt /static/../private/sub/s.txt; do [ "$(sf_code $p)" = 403 ] || { echo "$p: $(sf_code $p)"; exit 1; }; done'
+check "a blocked file answers 403, a similar name does not" bash -c '[ "$(sf_code /dump.sql)" = 403 ] && [ "$(sf_code /dump.sql.txt)" = 200 ]'
+check "a file path with a trailing slash is refused" grep -q 'invalid path' <(oxpanel-ctl web blocked-set "$SF" --file /dump.sql/ 2>&1 || true)
+check "a protected folder inside a blocked folder is refused (path_conflict)" grep -q path_conflict <(oxpanel-ctl web folder-set "$SF" /private/sub 2>&1 || true)
+check "a hostile path is refused" bash -c "! oxpanel-ctl web blocked-set $SF --folder '/x; return 200' >/dev/null 2>&1"
+if [ -n "$sf_php" ]; then
+  check "before: a pretty link in /blog falls back to the site's index.php" bash -c 'curl -s -H "Host: $SF" http://127.0.0.1/blog/hello-world/ | grep -qx "ROOT /blog/hello-world/"'
+  check "an application folder" grep -q '^app-folder /blog$' <(oxpanel-ctl web app-folders-set "$SF" --folder /blog)
+  check "now it goes to /blog/index.php" bash -c 'for i in $(seq 1 50); do curl -s -H "Host: $SF" "http://127.0.0.1/blog/hello-world/?a=1" | grep -qx "BLOG /blog/hello-world/?a=1" && exit 0; sleep 0.1; done; exit 1'
+  check "the rest of the site keeps its own" bash -c 'curl -s -H "Host: $SF" http://127.0.0.1/elsewhere | grep -qx "ROOT /elsewhere"'
+  check "the folder's upload rule still applies below it" test "$(sf_code /blog/wp-content/uploads/shell.php)" = 403
+  oxpanel-ctl web folder-set "$SF" /blog/wp-admin >/dev/null
+  echo 'Admin-Pass-2026' | oxpanel-ctl web folder-user-set "$SF" /blog/wp-admin ed >/dev/null
+  check "a protected folder inside it asks for a password" sf_eventually 401 /blog/wp-admin/a.php
+  check "and with one, runs PHP and falls back to the folder's front controller" bash -c 'curl -s -u ed:Admin-Pass-2026 -H "Host: $SF" http://127.0.0.1/blog/wp-admin/a.php | grep -qx ADMIN && curl -s -u ed:Admin-Pass-2026 -H "Host: $SF" http://127.0.0.1/blog/wp-admin/nope | grep -qx "BLOG /blog/wp-admin/nope"'
+  check "an application folder inside a protected folder is refused (path_conflict)" grep -q path_conflict <(oxpanel-ctl web app-folders-set "$SF" --folder /blog --folder /blog/wp-admin/x 2>&1 || true)
+fi
+check "well-known files are served" bash -c 'for i in $(seq 1 50); do curl -s -H "Host: $SF" http://127.0.0.1/.well-known/security.txt | grep -qx "Contact: mailto:security@sfx.oxtest" && exit 0; sleep 0.1; done; exit 1'
+check "but never a script or its source there" bash -c '[ "$(sf_code /.well-known/x.php)" = 404 ] && ! curl -s -H "Host: $SF" http://127.0.0.1/.well-known/x.php | grep -q "php"'
+check "nor a dot-file below it" bash -c '[ "$(sf_code /.well-known/.hidden/h.txt)" = 404 ] && [ "$(sf_code /.well-known/../.well-known/.hidden/h.txt)" = 404 ]'
+check "other dot-files stay hidden" test "$(sf_code /.git/config)" = 404
+setpriv --reuid=oxpanel-acme --regid=oxpanel-acme --clear-groups -- sh -c 'echo sf-challenge > /var/lib/oxpanel-acme/challenges/sf-probe-token'
+check "the ACME location still wins" bash -c 'curl -s -H "Host: $SF" http://127.0.0.1/.well-known/acme-challenge/sf-probe-token | grep -qx sf-challenge'
+rm -f /var/lib/oxpanel-acme/challenges/sf-probe-token
+check "nginx -t passes" nginx -t -q
+echo "-- the host-wide check of the WordPress-uploads switch"
+oxpanel-ctl web no-scripts-set "$SF" --folder /files.d --allow-wordpress-uploads >/dev/null
+if [ -n "$sf_php" ]; then
+  check "switched off: the script runs again (as before 0.5.0)" bash -c 'for i in $(seq 1 50); do curl -s -H "Host: $SF" http://127.0.0.1/wp-content/uploads/2026/12/shell.php | grep -qx RAN && exit 0; sleep 0.1; done; exit 1'
+fi
+out="$(oxpanel-ctl web no-scripts-all || true)"; echo "$out" | sed 's/^/    /'
+check "the report names the site and its scripts" bash -c 'grep -q "^site=$SF tenant=sfx php=$([ -n "$1" ] && echo true || echo false) wordpress_uploads=scripts-allowed " <<<"$2" && { [ -z "$1" ] || grep -q "php_file public_html/wp-content/uploads/2026/12/shell.php" <<<"$2"; }' _ "$sf_php" "$out"
+check "nothing is switched without --apply" grep -q '^wordpress_uploads=scripts-allowed$' <(oxpanel-ctl web no-scripts "$SF")
+check "--apply switches it on and keeps the folders" bash -c 'oxpanel-ctl web no-scripts-all --apply | grep -q "switched_on=[1-9]" && oxpanel-ctl web no-scripts "$SF" | grep -q "^no-scripts /files.d$" && oxpanel-ctl web no-scripts "$SF" | grep -q "^wordpress_uploads=no-scripts$"'
+if [ -n "$sf_php" ]; then
+  check "and the script is refused again" sf_eventually 403 /wp-content/uploads/2026/12/shell.php
+fi
+echo "-- scheduled tasks on the minute"
+check "refused without an allowance" grep -q 'tasks on the minute' <(oxpanel-ctl task set sfx sched --url "http://$SF/static/ok.php" --schedule "every 1m" --on-the-minute 2>&1 || true)
+check "every minute without it is below the host's minimum" bash -c "! oxpanel-ctl task set sfx sched --url http://$SF/static/ok.php --schedule 'every 1m' >/dev/null 2>&1"
+check "staff allow one" grep -q '^tenant=sfx minute_tasks=1 changed=true' <(oxpanel-ctl task minute-limit sfx 1)
+check "the task on the minute is saved" grep -q 'on_the_minute=true calendar="\*-\*-\* \*:00/01:00"' <(oxpanel-ctl task set sfx sched --url "http://$SF/static/ok.php" --schedule "every 1m" --on-the-minute)
+TU="/etc/systemd/system/$(oxpanel-ctl task list sfx | sed -n 's/.* unit=\([^ ]*\)\.service.*/\1/p' | head -1).timer"
+check "its timer starts at second 0, without the random delay" bash -c 'grep -qx "RandomizedDelaySec=0s" "$1" && grep -qx "OnCalendar=\*-\*-\* \*:00/01:00" "$1"' _ "$TU"
+check "the timer is active" systemctl -q is-active "$(basename "$TU")"
+check "a second one is over the allowance" grep -q 'tasks on the minute' <(oxpanel-ctl task set sfx sched2 --url "http://$SF/static/ok.php" --schedule "every 1m" --on-the-minute 2>&1 || true)
+check "the allowance cannot drop below what the account has" grep -q 'change or delete them first' <(oxpanel-ctl task minute-limit sfx 0 2>&1 || true)
+check "the tenant shows its allowance" grep -q 'minute_tasks=1' <(oxpanel-ctl task minute-limit sfx 1)
+oxpanel-ctl task delete sfx sched >/dev/null
+check "no drift after the fixes" grep -q '^drifts=0$' <(oxpanel-ctl host reconcile)
+check "the site is removed" grep -q '^removed=true' <(oxpanel-ctl vhost remove "$SF")
+oxpanel-ctl tenant delete sfx --remove-home >/dev/null
 
 echo "== teardown"
 check "vhost removed" grep -q '^removed=true' <(oxpanel-ctl vhost remove example.test)

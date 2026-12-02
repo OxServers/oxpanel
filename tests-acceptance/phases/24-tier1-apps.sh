@@ -139,6 +139,15 @@ if curl -sSf -o /dev/null --max-time 20 https://wordpress.org/latest.tar.gz.sha1
   eventually "its front page answers 200" 30 1 bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: wpacc.test" http://127.0.0.1/real/)" = 200'
   check "its login page is WordPress's" bash -c 'curl -s -H "Host: wpacc.test" http://127.0.0.1/real/wp-login.php | grep -q "wp-submit"'
   check "its tables exist in its own database" bash -c 'mariadb --no-defaults -uroot -N -e "SHOW TABLES FROM wpacc_wp2" | grep -q wp_options'
+  # Engine 0.5.0: pretty links of a WordPress in a folder (its own front controller).
+  check "the installer gave its folder a front controller" ctl_ok '^app-folder /real$' oxpanel-ctl web app-folders wpacc.test
+  check "and switched scripts off in its upload folders" ctl_ok '^wordpress_uploads=no-scripts$' oxpanel-ctl web no-scripts wpacc.test
+  check "permalinks set to the post name (options table)" mariadb --no-defaults -uroot wpacc_wp2 -e "UPDATE wp_options SET option_value='/%postname%/' WHERE option_name='permalink_structure'; DELETE FROM wp_options WHERE option_name='rewrite_rules'"
+  eventually "the first post answers 200 at its pretty link" 30 1 bash -c 'test "$(curl -s -o /root/acc/hello.html -w "%{http_code}" -H "Host: wpacc.test" http://127.0.0.1/real/hello-world/)" = 200'
+  check "and it is the post" grep -q 'Hello world!' /root/acc/hello.html
+  check "a page that does not exist is WordPress's 404, not the site's" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: wpacc.test" http://127.0.0.1/real/no-such-post-xyz/)" = 404'
+  as_user wpacc sh -c 'mkdir -p /home/wpacc/public_html/real/wp-content/uploads && echo "<?php echo 1;" > /home/wpacc/public_html/real/wp-content/uploads/x.php'
+  check "a script dropped into its uploads is refused" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: wpacc.test" http://127.0.0.1/real/wp-content/uploads/x.php)" = 403'
   check "removal" ctl_ok '^removed=true' oxpanel-ctl apps remove --tenant wpacc "$(field installation "$out")"
 else
   info "SKIP real download: wordpress.org is not reachable from this VM (the fixture covered the installer path)"
