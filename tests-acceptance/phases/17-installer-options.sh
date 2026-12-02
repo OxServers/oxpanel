@@ -32,6 +32,19 @@ check_not "an unknown option is refused" bash -c "$INST --no-such-option"
 check_not "an unknown stage in --only is refused (a typo never runs nothing quietly)" bash -c "$INST --only dns,firewal"
 check "a flag wins over the answers file" bash -c "$INST --answers answers.txt --no-fail2ban --only verify 2>&1 | grep -q '^decisions: fail2ban=no'"
 
+# --- package signatures on an installed host (the refusals before any install: phase 09)
+if [ -d signing-cases ]; then
+  UNS="$(ls signing-cases/unsigned/oxpanel-daemon-[0-9]*.rpm | head -1)"
+  ENG_BEFORE="$(rpm -q oxpanel-daemon)"
+  check_not "an unsigned engine RPM given on the command line is refused" bash -c "$INST --only engine $UNS"
+  check "the installed engine was left as it was" test "$(rpm -q oxpanel-daemon)" = "$ENG_BEFORE"
+  $INST --only engine --allow-unsigned "$UNS" > opt-unsigned.log 2>&1; rc=$?
+  tail -6 opt-unsigned.log
+  check "--allow-unsigned accepts it, and the warning counts in RESULT" bash -c "test $rc = 0 && grep -q 'is NOT signed; it is installed anyway because of --allow-unsigned' opt-unsigned.log && grep -q '^RESULT: ok .*warnings=[1-9]' opt-unsigned.log"
+  OTH="$(ls signing-cases/other/oxpanel-daemon-[0-9]*.rpm | head -1)"
+  check_not "an engine RPM signed by another key is refused, even with --allow-unsigned" bash -c "$INST --only engine --allow-unsigned $OTH"
+fi
+
 # --- the panel hook (without a panel package)
 check_not "a package that is not a panel is refused as --panel-rpm" bash -c "$INST --panel-rpm release/oxpanel-daemon-*.rpm --only panel"
 check "--panel-account creates panelapi in group oxpanel" bash -c "$INST --panel-account --only panel > opt-panel.log 2>&1 && id -nG panelapi | tr ' ' '\n' | grep -qx oxpanel"

@@ -973,6 +973,14 @@
 [Operations] Packaging
   sh tests-acceptance/phases/10-install.sh rpm -V is clean
   sh tests-acceptance/phases/10-install.sh socket is root:oxpanel 0660
+[Operations] Package signatures
+  sh tests-acceptance/phases/09-signatures.sh install.sh --check accepts the signed release
+  sh tests-acceptance/phases/09-signatures.sh refused without --allow-unsigned
+  sh tests-acceptance/phases/09-signatures.sh refused even when the host's own rpm database trusts that key (the check uses its own)
+  sh tests-acceptance/phases/09-signatures.sh it names the key file as not the release key
+  sh tests-acceptance/phases/09-signatures.sh it says SHA256SUMS.asc does not match
+  sh tests-acceptance/phases/17-installer-options.sh --allow-unsigned accepts it, and the warning counts in RESULT
+  sh tests-acceptance/phases/12-upgrade.sh the new package's signature was checked (the installed one was not signed), with no warning about it
 [Operations] Release and installer
   sh tests-acceptance/phases/17-installer-options.sh an unknown stage in --only is refused (a typo never runs nothing quietly)
   sh tests-acceptance/phases/17-installer-options.sh --only dns,firewall (the handbook's command) opens 53 for it
