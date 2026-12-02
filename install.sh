@@ -1188,7 +1188,8 @@ EXT4_QUOTA_OPTS="usrjquota=aquota.user,jqfmt=vfsv1"
 QUOTACHECK_DROPIN=/etc/systemd/system/systemd-quotacheck.service.d/50-oxpanel-quota.conf
 ext4_quota_option() { printf '%s' "$1" | tr ',' '\n' | grep -Eq '^(usrquota|quota|usrjquota=.+)$'; }
 ext4_quota_feature() { tune2fs -l "$1" 2>/dev/null | grep -i '^Filesystem features:' | grep -qw quota; }
-ext4_quota_on() { quotaon -p -u "$1" 2>/dev/null | grep -q ' is on$'; }
+# quotaon -p exits 1 when quotas are ON (and 0 when off): only its words count.
+ext4_quota_on() { local out; out="$(quotaon -p -u "$1" 2>/dev/null)" || true; grep -q ' is on$' <<<"$out"; }
 ext4_fstab_opts() { awk -v t="$1" '$1!~/^#/ && $2==t && $3=="ext4" {print $4}' /etc/fstab; }
 
 # The quota file must be quota_db_t, or quotaon.service (quota_t) is denied at
