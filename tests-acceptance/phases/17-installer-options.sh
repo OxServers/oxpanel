@@ -154,7 +154,9 @@ check "a wrong label is repaired (it would keep quotas off at boot)" bash -c "qu
 kill "$EBUSY"; wait "$EBUSY" 2>/dev/null; EBUSY=""
 check "the writer never stopped for more than 2 s" bash -c 'awk "NR>1 && \$1-p>2 {bad=1} {p=\$1} END {exit bad}" /mnt/et/busy.log'
 # Another tool's quota file on a fresh ext4 file system at the same place.
-umount /mnt/et; sed -i '/et.img/d' /etc/fstab; mkfs.ext4 -q -F /var/et.img
+# The writer's last sleep inherited its open file and may hold it a moment longer.
+check "the stand-in /home unmounts once the writer is gone" bash -c 'for _ in $(seq 1 50); do umount /mnt/et 2>/dev/null && exit 0; sleep 0.2; done; fuser -vm /mnt/et 2>&1; exit 1'
+sed -i '/et.img/d' /etc/fstab; mkfs.ext4 -q -F /var/et.img
 sed -i '\#^/mnt/et/aquota.user$#d' /var/lib/oxpanel-installer/quota-files
 echo '/var/et.img /mnt/et ext4 loop 0 0' >> /etc/fstab; systemctl daemon-reload; mount /mnt/et
 echo theirs > /mnt/et/aquota.user
