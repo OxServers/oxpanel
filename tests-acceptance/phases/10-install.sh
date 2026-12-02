@@ -28,9 +28,27 @@ case "$INSTALL" in
     # A host with a firewall: the installer must open 80/443 and must not disable it.
     check "install firewalld and start it (a host that has a firewall)" bash -c 'dnf -y -q install firewalld && systemctl enable --now firewalld'
     check "firewalld does not allow http before the installer runs" bash -c '! firewall-cmd --query-service=http'
+    # --check must leave the host as it was, also with every option of the real
+    # run given (signatures, ext4 quotas and the rest are only looked at).
+    host_state() {
+      rpm -qa | sort; echo "-- keys"; rpm -q gpg-pubkey 2>/dev/null | sort
+      echo "-- fstab"; sha256sum /etc/fstab; echo "-- mount"; findmnt -no FSTYPE,OPTIONS -T /home
+      echo "-- quota"; quotaon -pa 2>/dev/null || true; ls -a / /home | grep -i quota || true
+      echo "-- repos"; ls -a /etc/yum.repos.d /etc/pki/rpm-gpg
+      echo "-- state"; ls -a /etc/oxpanel /var/lib/oxpanel /var/lib/oxpanel-installer 2>&1
+      echo "-- units"; systemctl list-unit-files --no-legend 'oxpanel*' 'nginx*' 'fail2ban*' 'quotaon*' 2>&1
+      echo "-- firewall"; firewall-cmd --list-all 2>&1
+      echo "-- gpg"; pgrep -a 'gpg|dirmngr|keyboxd' || true
+    }
+    host_state > check-state.before
     out="$(bash release/install.sh --check 2>&1)"; echo "$out" | tail -5
     check "--check runs the preflight only" bash -c 'echo "$1" | grep -q "RESULT: preflight ok"' _ "$out"
-    check "nothing was installed by --check" bash -c '! rpm -q oxpanel-daemon'
+    check "--check verified the signatures" bash -c 'echo "$1" | grep -q "signature ok: oxpanel-daemon-"' _ "$out"
+    out="$(bash release/install.sh --check --yes --quota --no-reboot --fail2ban --enable-epel 2>&1)"; echo "$out" | tail -3
+    check "--check with every option of the real run is still the preflight only" bash -c 'echo "$1" | grep -q "RESULT: preflight ok"' _ "$out"
+    host_state > check-state.after
+    check "nothing was installed or changed by --check (packages, keys, fstab, mounts, quotas, repositories, units, firewall, no gpg process left)" \
+      bash -c 'diff check-state.before check-state.after'
     start=$(date +%s)
     # Unattended, everything optional switched on: that is the widest run the rig can make.
     bash release/install.sh --yes --quota --no-reboot --fail2ban --enable-epel > install-1.log 2>&1; rc=$?
