@@ -55,12 +55,17 @@ The panel gets its own tag (its own version) in the console repository.
 
 ```sh
 make dist PANEL_RPM=/path/to/oxpanel-panel-<version>.el9.x86_64.rpm
-cd dist/release && sha256sum -c SHA256SUMS
+make sign                    # on the key holder's machine (docs/SIGNING.md)
+cd dist/release && sha256sum -c SHA256SUMS && gpg --verify SHA256SUMS.asc SHA256SUMS
 ```
 
-`dist/release/` then holds the engine RPM, the panel RPM, `install.sh`, the
-handbook, the licence and `SHA256SUMS` over all of them. Sign the packages as
-`docs/SIGNING.md` describes before the bundle leaves the build machine.
+`make dist` collects in `dist/release/` the engine RPM, the panel RPM,
+`install.sh`, the handbook, the licence, `README.txt`, the release key's public
+half (`RPM-GPG-KEY-oxpanel`) and `SHA256SUMS` over all of them. `make sign`
+signs both packages (every `oxpanel-*.rpm` in the bundle) with the release key,
+writes `SHA256SUMS` again and signs it (`SHA256SUMS.asc`). From engine 0.5.0 on,
+`install.sh` refuses an unsigned package unless it is run with
+`--allow-unsigned`, so a bundle is signed before it leaves the build machine.
 
 The panel RPM is **not published** while the console is private: the bundle with
 the panel goes only to hosts the operator installs. A public engine release is
@@ -92,5 +97,5 @@ The host needs no toolchain: everything builds in podman containers.
 | `OXPANEL_RIG_IMAGE` | the acceptance rig image (`tests-acceptance/Containerfile`) |
 
 The acceptance rig also reads `INSTALL`, `PHASES`, `KEEP`, `CONTINUE`,
-`VM_MEM`, `VM_CPUS`, `OLD_REF`, `PANEL_RPM` and `OLD_PANEL_RPM` (see
+`ROOTFS`, `VM_MEM`, `VM_CPUS`, `OLD_REF`, `PANEL_RPM` and `OLD_PANEL_RPM` (see
 `scripts/acceptance.sh`).

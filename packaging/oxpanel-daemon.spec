@@ -189,6 +189,15 @@ if [ "$1" -eq 0 ] && /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/semodu
   xfs_quota -f; host info reports whether they are switched on.
   install.sh --quota switches them on without a reboot (journalled quota
   file, remount, quotacheck, quotaon). Recommends the quota package.
+- Site fixes: script-free folders (WordPress upload folders by default for
+  new sites; oxpanel-ctl web no-scripts-all for existing ones), blocked
+  paths, application folders, /.well-known/ served as static files, tasks
+  on the minute; at start-up, ACME client units of a previous run are
+  stopped and their pre-check reports removed.
+- Signed packages: install.sh checks every OxPanel package against the
+  release key (pinned, in an rpm database of its own) and SHA256SUMS.asc
+  before installing anything; unsigned packages need --allow-unsigned.
+  make sign signs a release bundle; the public key ships in it.
 * Mon Nov 30 2026 OxPanel contributors - 0.4.0-1
 - Web tools per site: redirects, custom error pages, password-protected
   folders and an IP blocker, all rendered into the site's Nginx server block

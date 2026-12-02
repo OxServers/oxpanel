@@ -2389,7 +2389,8 @@ change, or at once with `sudo systemctl restart rspamd`.
 
 **0.4.0 to 0.5.0** brings three things: signed packages, disk limits on ext4
 (§9.1) and the site fixes (§9.8). Upgrade as before: put the new bundle in
-place and run `sudo ./install.sh --yes`.
+place and run its `sudo ./install.sh --yes` with the options the server was
+installed with.
 
 *Signed packages.* From 0.5.0 on the release is signed (`docs/SIGNING.md`)
 and `install.sh` installs only OxPanel packages signed by the release key
