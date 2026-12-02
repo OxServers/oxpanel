@@ -1,5 +1,5 @@
 Name:           oxpanel-daemon
-Version:        0.4.0
+Version:        0.5.0
 Release:        1%{?dist}
 Summary:        OxPanel engine: tenants, Nginx sites, apps and databases over a local gRPC API
 License:        Apache-2.0
@@ -40,10 +40,12 @@ Recommends:     php-cli
 Recommends:     nodejs >= 1:22
 Recommends:     npm
 # SFTP access for tenants needs sshd (normally installed already); disk
-# quotas need xfs_quota and an XFS /home mounted with user quotas (see the
-# handbook). Without them, those features are reported unavailable.
+# quotas need xfs_quota and /home on XFS or ext4 with user quotas (see the
+# handbook; on ext4 the quota tools switch them on at every boot). Without
+# them, those features are reported unavailable.
 Recommends:     openssh-server
 Recommends:     xfsprogs
+Recommends:     quota
 # Tenant databases are optional too, and a database server is a decision for
 # the operator (HANDBOOK §3.5 installs, hardens and starts it), so these are
 # only suggested: dnf does not install them by itself.
@@ -181,6 +183,12 @@ if [ "$1" -eq 0 ] && /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/semodu
 %{_datadir}/oxpanel/fail2ban/filter.d/oxpanel-webmail.conf
 
 %changelog
+* Wed Dec 02 2026 OxPanel contributors - 0.5.0-1
+- Disk limits on ext4: user quotas on an ext4 file system holding the homes
+  (the root file system included) are set, read and reconciled with
+  xfs_quota -f; host info reports whether they are switched on.
+  install.sh --quota switches them on without a reboot (journalled quota
+  file, remount, quotacheck, quotaon). Recommends the quota package.
 * Mon Nov 30 2026 OxPanel contributors - 0.4.0-1
 - Web tools per site: redirects, custom error pages, password-protected
   folders and an IP blocker, all rendered into the site's Nginx server block
