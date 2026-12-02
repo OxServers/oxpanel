@@ -11,15 +11,15 @@
 # nothing and says so) and resumable (a failed stage is simply run again; every
 # stage looks at the host, not at a record of what it did before).
 #
-# Not done without being asked: enabling EPEL, installing fail2ban, changing
-# the boot configuration for disk quotas, rebooting, touching an existing
+# Not done without being asked: enabling EPEL, installing fail2ban, switching
+# on disk quotas (ext4: mount options, live; XFS: the boot configuration), rebooting, touching an existing
 # MariaDB, masking a PHP-FPM you already use. It never disables a firewall.
 #
 # Log: /var/log/oxpanel-install.log. Result of the last run:
 # /var/lib/oxpanel-installer/status. Licence: Apache-2.0.
 set -euo pipefail
 
-INSTALLER_VERSION="0.4.0"
+INSTALLER_VERSION="0.5.0"
 
 # ---------------------------------------------------------------------------
 # Where a real release would be fetched from. NOT SET: there is no published
@@ -134,7 +134,8 @@ Optional features (each asks when interactive; each is off with --yes)
   --enable-epel         allow enabling EPEL (epel-release) for fail2ban
   --ignore-ip LIST      addresses fail2ban never bans, comma separated
                         (your current session's address is added automatically)
-  --quota               prepare disk quotas (boot change; needs a reboot)
+  --quota               disk quotas: on ext4 switched on at once (no reboot);
+                        on XFS a boot change that needs a reboot (HANDBOOK 9.1)
   --reboot              reboot at the end if a reboot is needed
   --no-fail2ban --no-quota --no-reboot   say no explicitly
   --home-base PATH      where tenant homes live (default: OXPANEL_HOME_BASE or /home)
@@ -1177,12 +1178,139 @@ fs_of() {
 
 grub_flags_of_default() { grubby --info=DEFAULT 2>/dev/null | sed -n 's/^args="\(.*\)"$/\1/p' | tr ' ' '\n' | sed -n 's/^rootflags=//p' | head -1; }
 
+# ext4 (HANDBOOK 9.1): journalled quota files, switched on while the file
+# system stays mounted and in use — the root included, no reboot. Proven on
+# a VM whose root is ext4 (acceptance phases 05 and 14). The `quota` feature
+# (hidden quota inodes) needs an unmounted file system (tune2fs refuses
+# otherwise), so it is never enabled here; where the operator already has it,
+# it is used as it is.
+EXT4_QUOTA_OPTS="usrjquota=aquota.user,jqfmt=vfsv1"
+QUOTACHECK_DROPIN=/etc/systemd/system/systemd-quotacheck.service.d/50-oxpanel-quota.conf
+ext4_quota_option() { printf '%s' "$1" | tr ',' '\n' | grep -Eq '^(usrquota|quota|usrjquota=.+)$'; }
+ext4_quota_feature() { tune2fs -l "$1" 2>/dev/null | grep -i '^Filesystem features:' | grep -qw quota; }
+ext4_quota_on() { quotaon -p -u "$1" 2>/dev/null | grep -q ' is on$'; }
+ext4_fstab_opts() { awk -v t="$1" '$1!~/^#/ && $2==t && $3=="ext4" {print $4}' /etc/fstab; }
+
+# The quota file must be quota_db_t, or quotaon.service (quota_t) is denied at
+# boot and quotas stay off. quotacheck replaces the file (a new inode, labelled
+# after the directory), so this follows every quotacheck. While quotas are on
+# the kernel marks the file immutable, and the flag outlives a reboot.
+ext4_quota_label() { # <mount point> <quota file>
+  local target="$1" qf="$2" was_on=0
+  quiet selinuxenabled || return 0
+  case "$(stat -c %C "$qf")" in *:quota_db_t:*) return 0;; esac
+  if ext4_quota_on "$target"; then was_on=1; run quotaoff -u "$target" || return 1; fi
+  run chattr -i "$qf" || return 1
+  run restorecon "$qf" || return 1
+  case "$(stat -c %C "$qf")" in *:quota_db_t:*) ;; *) die "$qf could not be labelled quota_db_t (it is $(stat -c %C "$qf")); quotas would stay off after a reboot";; esac
+  if [ "$was_on" = 1 ]; then run quotaon -u "$target" || return 1; fi
+  changed "$qf labelled quota_db_t (the boot's quotaon.service may read it)"
+}
+
+# After an unclean shutdown systemd-quotacheck.service would run quotacheck on
+# every file system with quota options. Journalled quotas (and the ext4 quota
+# feature) are consistent after the journal is replayed, and on a root file
+# system in use that quotacheck cannot work (it remounts read-only; SELinux
+# denies it too) — the boot would end "degraded". Skipped unless the kernel
+# command line asks for it (quotacheck.mode=force).
+ext4_quotacheck_dropin() {
+  local tmp
+  tmp="$(mktemp)"
+  cat >"$tmp" <<'DROPIN'
+# Written by OxPanel's install.sh (HANDBOOK 9.1). The user quotas of the ext4
+# file system holding the homes are journalled: they are consistent after a
+# crash without a quotacheck, which cannot run on a root file system in use.
+# A check is still made when the kernel command line asks: quotacheck.mode=force
+[Unit]
+ConditionKernelCommandLine=quotacheck.mode=force
+DROPIN
+  if cmp -s "$tmp" "$QUOTACHECK_DROPIN"; then rm -f "$tmp"; return 0; fi
+  mkdir -p "$(dirname "$QUOTACHECK_DROPIN")"
+  install -m 0644 "$tmp" "$QUOTACHECK_DROPIN"; rm -f "$tmp"; quiet restorecon -R "$(dirname "$QUOTACHECK_DROPIN")" || true
+  run systemctl daemon-reload || return 1
+  changed "wrote $QUOTACHECK_DROPIN (no boot-time quotacheck unless quotacheck.mode=force)"
+}
+
+stage_quota_ext4() { # <mount point> <mount options>
+  local target="$1" opts="$2" dev qf fopts newopts tmp line journalled=1 edited=0
+  dev="$(findmnt -no SOURCE "$target")"
+  qf="${target%/}/aquota.user"
+  if ext4_quota_feature "$dev"; then journalled=0; fi
+  if ext4_quota_option "$opts" && installed quota && ext4_quota_on "$target"; then
+    # Active: keep what the next boot needs.
+    if [ "$journalled" = 1 ] && [ -e "$qf" ]; then ext4_quota_label "$target" "$qf" || return 1; fi
+    ext4_quotacheck_dropin || return 1
+    note "user quotas are active on $target (ext4)"
+    return 0
+  fi
+  if [ "$OPT_QUOTA" != yes ]; then
+    note "user quotas are NOT active on $target (ext4), so per-customer disk limits are refused. Not changed (ask for it with --quota: on ext4 it needs no reboot; HANDBOOK 9.1)."
+    return 0
+  fi
+  # Refuse what cannot be done safely, before changing anything.
+  [ -n "$(ext4_fstab_opts "$target")" ] || die "$target is mounted but has no ext4 line in /etc/fstab (a systemd .mount unit?): add the quota mount options there yourself (HANDBOOK 9.1)"
+  if [ "$journalled" = 1 ] && [ -e "$qf" ] && ! grep -qxF "$qf" "$STATE_DIR/quota-files" 2>/dev/null; then
+    die "$qf already exists and OxPanel did not create it (another tool's quota file, perhaps with its limits): it is not overwritten. Switch quotas on with it yourself (HANDBOOK 9.1), or move it away and run again."
+  fi
+  installed quota || run dnf -y install quota || return 1
+  fopts="$(ext4_fstab_opts "$target")"
+  if ext4_quota_option "$fopts"; then
+    note "/etc/fstab already has a user quota option for $target"
+  else
+    [ -e /etc/fstab.oxpanel-installer.bak ] || cp -p /etc/fstab /etc/fstab.oxpanel-installer.bak
+    cp -p /etc/fstab "$STATE_DIR/fstab.before-quota"
+    tmp="$(mktemp /etc/fstab.XXXXXX)"
+    awk -v t="$target" -v o="$([ "$journalled" = 1 ] && echo "$EXT4_QUOTA_OPTS" || echo usrquota)" \
+      '$1!~/^#/ && $2==t && $3=="ext4" { $4=$4","o } {print}' /etc/fstab >"$tmp"
+    newopts="$(awk -v t="$target" '$1!~/^#/ && $2==t && $3=="ext4" {print $4}' "$tmp")"
+    ext4_quota_option "$newopts" || { rm -f "$tmp"; die "could not edit /etc/fstab"; }
+    chmod --reference=/etc/fstab "$tmp"; chown --reference=/etc/fstab "$tmp"
+    mv -f "$tmp" /etc/fstab; quiet restorecon /etc/fstab || true
+    run systemctl daemon-reload || return 1
+    edited=1
+    line="$(awk -v t="$target" '$1!~/^#/ && $2==t && $3=="ext4"' /etc/fstab | head -1)"
+    changed "/etc/fstab: user quota option added for $target (original saved as /etc/fstab.oxpanel-installer.bak): $line"
+  fi
+  if ! ext4_quota_option "$(findmnt -no OPTIONS "$target")"; then
+    # A remount of a mounted, in-use file system: the files and processes stay as they are.
+    if ! run mount -o remount "$target"; then
+      if [ "$edited" = 1 ]; then cp -p "$STATE_DIR/fstab.before-quota" /etc/fstab; quiet systemctl daemon-reload || true; fi
+      die "remounting $target with the quota option failed; /etc/fstab is as it was before this run. Nothing else was changed (HANDBOOK 9.1)"
+    fi
+    ext4_quota_option "$(findmnt -no OPTIONS "$target")" || die "$target was remounted but the kernel does not show the quota option (findmnt -no OPTIONS $target)"
+    changed "$target remounted with user quotas (live: nothing was stopped or unmounted)"
+  fi
+  if [ "$journalled" = 1 ]; then
+    if [ ! -e "$qf" ]; then
+      note "counting what every user owns on $target (quotacheck reads the whole file system once; it stays mounted and in use)"
+      printf '%s\n' "$qf" >>"$STATE_DIR/quota-files"
+      run quotacheck -cum "$target" || return 1
+      changed "created $qf"
+    else
+      # Ours, from an earlier run, and quotas are off: its figures may be stale.
+      run chattr -i "$qf" || return 1
+      run quotacheck -um "$target" || return 1
+      changed "recounted $qf"
+    fi
+    ext4_quota_label "$target" "$qf" || return 1
+  fi
+  run quotaon -u "$target" || return 1
+  ext4_quota_on "$target" || die "quotaon ran but the kernel does not report user quotas on for $target"
+  ext4_quotacheck_dropin || return 1
+  sync
+  changed "user quotas switched on for $target (ext4): no reboot needed; quotaon.service switches them on at every boot"
+}
+
 stage_quota() {
   local base target fstype opts flags newopts line tmp
   base="$(home_base)"
   read -r target fstype opts <<<"$(fs_of "$base")"
+  if [ "$fstype" = ext4 ]; then
+    stage_quota_ext4 "$target" "$opts"
+    return
+  fi
   if [ "$fstype" != xfs ]; then
-    note "tenant homes ($base) are on $fstype, not XFS: disk limits cannot be offered on this host (see HANDBOOK 9.1); everything else works"
+    note "tenant homes ($base) are on $fstype, not XFS or ext4: disk limits cannot be offered on this host (see HANDBOOK 9.1); everything else works"
     return 0
   fi
   if printf '%s' "$opts" | tr ',' '\n' | grep -qx usrquota; then note "user quotas are active on $target"; return 0; fi
@@ -1533,6 +1661,8 @@ do_uninstall() {
   say "  - per-tenant slices, PHP-FPM, application and scheduled-task units (they keep running and the tasks keep firing;"
   say "    the engine can no longer manage them; scheduled backups, which the engine itself starts, pause until a reinstall;"
   say "    Node.js/Python applications and scheduled tasks need the OxPanel SELinux module, which the package removal took out: reinstall to restore it)"
+  say "  - disk quotas: the quota options in /etc/fstab (and rootflags=uquota on XFS); on ext4 the quota file"
+  say "    (aquota.user) and $QUOTACHECK_DROPIN: the customers' limits stay enforced"
   say "  - nginx, MariaDB, PHP-FPM, Node.js, fail2ban, EPEL, firewall rules: installed packages and settings are yours now"
   say "  - the oxpanel groups and /var/lib/oxpanel-installer, $LOG"
   printf 'result=uninstalled\nfinished=%s\n' "$(date -u +%FT%TZ)" >"$STATE_DIR/status"
@@ -1776,6 +1906,16 @@ check_quota_offer() {
   local base target fstype opts
   base="$(home_base)"
   read -r target fstype opts <<<"$(fs_of "$base")"
+  if [ "$fstype" = ext4 ]; then
+    if ext4_quota_option "$opts" && installed quota && ext4_quota_on "$target"; then return 0; fi
+    decide OPT_QUOTA "Disk quotas: per-customer disk limits need user quotas on $target (ext4, which holds tenant homes).
+They are switched on now, while the host runs: no reboot, nothing unmounted or stopped. This installs the
+package quota, adds $EXT4_QUOTA_OPTS to the line of $target in /etc/fstab (a copy is kept),
+remounts it, counts once what every user owns (quotacheck reads the whole file system) and switches quotas
+on; every boot switches them on again. Nothing is lost or reformatted. Without it everything works except
+that a disk limit on a customer is refused." "Switch disk quotas on?"
+    return 0
+  fi
   if [ "$fstype" != xfs ] || printf '%s' "$opts" | tr ',' '\n' | grep -qx usrquota; then return 0; fi
   decide OPT_QUOTA "Disk quotas: per-customer disk limits need XFS user quotas on $target (which holds tenant homes).
 XFS enables them only when the file system is mounted, so this changes the boot configuration
