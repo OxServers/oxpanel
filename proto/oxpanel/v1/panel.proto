@@ -436,7 +436,8 @@ message ResourceLimits {
   // systemd TasksMax=. 0 = default.
   uint32 tasks_max = 4;
   // Disk space the tenant's files may occupy on the file system holding the
-  // homes, enforced by the kernel (XFS user quota): a write beyond it fails.
+  // homes, enforced by the kernel (a user quota on XFS or ext4): a write
+  // beyond it fails.
   // 0 = unlimited; otherwise at least 1 MiB (rounded down to whole KiB).
   // FAILED_PRECONDITION if the host does not enforce quotas (see
   // HostInfo.disk_quota_available).

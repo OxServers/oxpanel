@@ -1,27 +1,35 @@
 //! Per-tenant disk quotas, enforced by the kernel.
 //!
-//! A tenant's disk limit is an XFS **user quota** on the file system that
-//! holds the tenant homes: everything the tenant's uid owns there counts,
-//! whoever wrote it (SFTP, PHP, an application), and a write beyond the limit
-//! fails with `EDQUOT`. Soft and hard limit are set to the same value; there
-//! is no grace period to reason about.
+//! A tenant's disk limit is a **user quota** on the file system that holds
+//! the tenant homes — XFS or ext4: everything the tenant's uid owns there
+//! counts, whoever wrote it (SFTP, PHP, an application), and a write beyond
+//! the limit fails with `EDQUOT`. Soft and hard limit are set to the same
+//! value; there is no grace period to reason about.
 //!
 //! What the host must provide — and what OxPanel does not do behind the
-//! operator's back — is the mount option: XFS decides at mount time whether
-//! quotas are enforced (`uquota`), and for a root file system that means a
-//! kernel argument and a reboot. The daemon only *looks* (the mount table)
-//! and says what it sees: `GetHostInfo` reports whether quotas are enforced,
-//! and a request for a disk limit on a host that cannot enforce it is refused
+//! operator's back — is quota support on that file system. XFS decides at
+//! mount time whether quotas are enforced (`uquota`; for a root file system a
+//! kernel argument and a reboot). ext4 needs the mount option (`usrjquota=`
+//! with a quota file, or `usrquota` with the `quota` feature) *and* quotas
+//! switched on (`quotaon`, which `quotaon.service` repeats at every boot) —
+//! all of it possible on a mounted file system, the root included, without a
+//! reboot (`install.sh --quota`, HANDBOOK 9.1). The daemon only *looks* and
+//! says what it sees: `GetHostInfo` reports whether quotas are enforced, and
+//! a request for a disk limit on a host that cannot enforce it is refused
 //! with a message that tells the operator what to change. It is never
 //! accepted and silently ignored.
 //!
-//! `xfs_quota` talks to the kernel through the block device, which the
-//! daemon's sandbox (`PrivateDevices=yes`) deliberately does not contain. The
-//! tool is therefore run in a transient systemd unit outside the sandbox —
-//! the same way dependency installers are — with its output directed to a
-//! root-only file that the daemon reads back. Its exit status says little
-//! (it is 0 for most failures), so a limit counts as set only when the
-//! report that follows shows it.
+//! Both file systems are driven with one tool, `xfs_quota` (on ext4 in its
+//! mode for other file systems, `-f`, which uses the kernel's generic quota
+//! interface), so limits, reports and their parsing are the same. It talks to
+//! the kernel through the block device, which the daemon's sandbox
+//! (`PrivateDevices=yes`) deliberately does not contain. The tool is
+//! therefore run in a transient systemd unit outside the sandbox — the same
+//! way dependency installers are — with its output directed to a root-only
+//! file that the daemon reads back. Its exit status says little (it is 0 for
+//! most failures), so a limit counts as set only when the report that follows
+//! shows it. On ext4 the mount table cannot tell whether quotas are on, so
+//! availability asks the kernel too (`state -u`).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -55,6 +63,23 @@ pub struct QuotaRow {
     pub inodes_limit: u64,
 }
 
+/// The file systems disk limits work on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    Xfs,
+    Ext4,
+}
+
+impl Backend {
+    fn of(state: &QuotaState) -> Option<Self> {
+        match state.fs_type.as_str() {
+            "xfs" => Some(Self::Xfs),
+            "ext4" => Some(Self::Ext4),
+            _ => None,
+        }
+    }
+}
+
 /// Whether disk limits can be enforced for tenant homes, and if not, why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Availability {
@@ -64,7 +89,9 @@ pub struct Availability {
     state: QuotaState,
 }
 
-/// Look at the file system holding the tenant homes. Read-only, no commands.
+/// Look at the file system holding the tenant homes: the mount table, and on
+/// ext4 also the kernel's quota state (one `xfs_quota` in a transient unit).
+/// Read-only.
 pub async fn availability(ctx: &Ctx) -> Result<Availability> {
     let home = &ctx.config.home_base;
     let state = ctx.sys.quota_state(home).await?;
@@ -82,12 +109,23 @@ pub async fn availability(ctx: &Ctx) -> Result<Availability> {
             state.fs_type.as_str()
         },
     );
-    let (available, detail) = if state.fs_type != "xfs" {
-        (
+    let (available, detail) = match Backend::of(&state) {
+        None => (
             false,
-            format!("{on}; disk quotas are supported on XFS only: tenant homes must be on an XFS file system mounted with the option 'uquota' — see the handbook, \"Disk quotas\""),
-        )
-    } else if !state.user_quota_enforced {
+            format!("{on}; disk quotas are supported on XFS and ext4 only: tenant homes must be on an XFS file system mounted with the option 'uquota', or on ext4 with user quotas — see the handbook, \"Disk quotas\""),
+        ),
+        Some(Backend::Xfs) => xfs_availability(ctx, &state, &on).await,
+        Some(Backend::Ext4) => ext4_availability(ctx, &state, &on).await,
+    };
+    Ok(Availability {
+        available,
+        detail,
+        state,
+    })
+}
+
+async fn xfs_availability(ctx: &Ctx, state: &QuotaState, on: &str) -> (bool, String) {
+    if !state.user_quota_option {
         (
             false,
             format!("{on}, mounted without user quotas; add the mount option 'uquota' in /etc/fstab (for the root file system also the kernel argument rootflags=uquota) and reboot — see the handbook, \"Disk quotas\""),
@@ -102,12 +140,71 @@ pub async fn availability(ctx: &Ctx) -> Result<Availability> {
         )
     } else {
         (true, format!("{on} with user quotas enforced"))
-    };
-    Ok(Availability {
-        available,
-        detail,
-        state,
-    })
+    }
+}
+
+/// ext4: the mount option, the tools, and quotas switched on in the kernel.
+async fn ext4_availability(ctx: &Ctx, state: &QuotaState, on: &str) -> (bool, String) {
+    let fix =
+        "run install.sh --quota (no reboot needed on ext4) — see the handbook, \"Disk quotas\"";
+    if !state.user_quota_option {
+        return (false, format!("{on}, mounted without user quotas; {fix}"));
+    }
+    if !ctx.sys.is_installed(bin::XFS_QUOTA).await {
+        return (
+            false,
+            format!(
+                "{on} with the user quota option, but {} is missing (install xfsprogs)",
+                bin::XFS_QUOTA
+            ),
+        );
+    }
+    if !ctx.sys.is_installed(bin::QUOTAON).await {
+        // Quotas may be on now, but nothing would switch them on at the next boot.
+        return (
+            false,
+            format!(
+                "{on} with the user quota option, but {} is missing, so the next boot would leave quotas off (install the package quota); {fix}",
+                bin::QUOTAON
+            ),
+        );
+    }
+    match xfs_quota(ctx, state, &["state -u".to_owned()]).await {
+        Ok(text) if user_quotas_on(&text) => (
+            true,
+            format!("{on} with user quotas enforced"),
+        ),
+        Ok(_) => (
+            false,
+            format!(
+                "{on} with the user quota option, but user quotas are not switched on (quotaon -u {}); {fix}",
+                state.mount_point.display()
+            ),
+        ),
+        Err(e) => (false, format!("{on}; the quota state could not be read: {e}")),
+    }
+}
+
+/// Whether `xfs_quota … state -u` says user quotas are accounted *and*
+/// enforced. Only the "User quota state" block counts.
+pub fn user_quotas_on(text: &str) -> bool {
+    let mut in_user = false;
+    let (mut accounting, mut enforcement) = (false, false);
+    for line in text.lines() {
+        if line.ends_with(')') && line.contains(" quota state on ") {
+            in_user = line.starts_with("User quota state on ");
+            continue;
+        }
+        if !in_user {
+            continue;
+        }
+        match line.trim().split_once(':') {
+            Some(("Accounting", v)) => accounting = v.trim() == "ON",
+            Some(("Enforcement", v)) => enforcement = v.trim() == "ON",
+            _ => {}
+        }
+    }
+    accounting && enforcement
 }
 
 /// Refuse limits this host cannot enforce — before anything is created or
@@ -168,8 +265,8 @@ pub fn parse_report(text: &str) -> BTreeMap<u32, QuotaRow> {
     rows
 }
 
-/// Run `xfs_quota -x -c <command>… <device>` outside the daemon's sandbox
-/// and return what it printed.
+/// Run `xfs_quota -x -c <command>… <device>` (on ext4 `xfs_quota -f -x …`)
+/// outside the daemon's sandbox and return what it printed.
 async fn xfs_quota(ctx: &Ctx, state: &QuotaState, commands: &[String]) -> Result<String> {
     let cfg = &ctx.config;
     let device = safe_path_str(&state.device)?;
@@ -189,8 +286,12 @@ async fn xfs_quota(ctx: &Ctx, state: &QuotaState, commands: &[String]) -> Result
             safe_path_str(&out)?
         ))
         .arg("--")
-        .arg(bin::XFS_QUOTA)
-        .arg("-x");
+        .arg(bin::XFS_QUOTA);
+    if Backend::of(state) == Some(Backend::Ext4) {
+        // Its mode for file systems other than XFS (the kernel's generic quota interface).
+        cmd = cmd.arg("-f");
+    }
+    cmd = cmd.arg("-x");
     for command in commands {
         cmd = cmd.arg("-c").arg(command);
     }
@@ -373,23 +474,29 @@ mod tests {
     }
 
     fn set_and_report(limit: &str) -> Vec<String> {
-        [
+        xfs_quota_argv(&["-x"], &[limit, "report -u -n -N -b -i -L 20000 -U 20000"])
+    }
+
+    /// `systemd-run … -- xfs_quota <flags> -c <command>… <device>`.
+    fn xfs_quota_argv(flags: &[&str], commands: &[&str]) -> Vec<String> {
+        let mut argv: Vec<String> = [
             "--wait",
             "--collect",
             "--quiet",
             "--property=StandardOutput=truncate:<scratch>",
             "--",
             bin::XFS_QUOTA,
-            "-x",
-            "-c",
-            limit,
-            "-c",
-            "report -u -n -N -b -i -L 20000 -U 20000",
-            FAKE_DEVICE,
         ]
         .iter()
+        .chain(flags)
         .map(|s| (*s).to_owned())
-        .collect()
+        .collect();
+        for c in commands {
+            argv.push("-c".to_owned());
+            argv.push((*c).to_owned());
+        }
+        argv.push(FAKE_DEVICE.to_owned());
+        argv
     }
 
     #[test]
@@ -528,7 +635,8 @@ xfs_quota: cannot setup path for mount /dev/nonexistent: No such file or directo
         let state = QuotaState {
             fs_type: "xfs".into(),
             device: PathBuf::from("/dev/other"),
-            user_quota_enforced: true,
+            mount_point: PathBuf::from("/other"),
+            user_quota_option: true,
         };
         let r = set_limits(&h.ctx, &state, 20000, &disk(1 << 20, 0)).await;
         assert!(
@@ -594,6 +702,168 @@ xfs_quota: cannot setup path for mount /dev/nonexistent: No such file or directo
         assert_eq!(h.tenants.usage("alice").await?.disk_usage_bytes, 8192);
         assert_eq!(usage(&h.ctx, 20000).await?, None);
         assert_eq!(report_all(&h.ctx).await?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn the_quota_state_is_read_from_the_user_block_only() {
+        // Copied from xfs_quota -f -x -c 'state -u' on the ext4 root of the
+        // acceptance VM (AlmaLinux 9.8, xfsprogs 6.4), quotas switched on.
+        let on = "\
+User quota state on / (/dev/vdc)
+  Accounting: ON
+  Enforcement: ON
+  Inode: #16 (16 blocks, 1 extents)
+Blocks grace time: [7 days]
+Blocks max warnings: 0
+Inodes grace time: [7 days]
+Inodes max warnings: 0
+Realtime Blocks grace time: [--------]
+";
+        assert!(user_quotas_on(on));
+        assert!(!user_quotas_on(
+            &on.replace("Enforcement: ON", "Enforcement: OFF")
+        ));
+        assert!(!user_quotas_on(
+            &on.replace("Accounting: ON", "Accounting: OFF")
+        ));
+        let group_only = on.replace("User quota", "Group quota");
+        assert!(
+            !user_quotas_on(&group_only),
+            "another quota type does not count"
+        );
+        assert!(!user_quotas_on(""));
+        assert!(!user_quotas_on(
+            "xfs_quota: cannot setup path for mount /: No such device"
+        ));
+    }
+
+    #[tokio::test]
+    async fn ext4_needs_the_option_the_tools_and_quotas_switched_on() -> Result<()> {
+        let h = harness(false);
+        h.sys.set_quota_fs("ext4");
+        // Without the mount option nothing runs, and the message says what to do.
+        let a = availability(&h.ctx).await?;
+        assert!(!a.available);
+        assert!(
+            a.detail.contains("(ext4)")
+                && a.detail.contains("install.sh --quota")
+                && a.detail.contains("no reboot"),
+            "{}",
+            a.detail
+        );
+        assert!(h.sys.calls().is_empty(), "nothing ran");
+        let r = h.tenants.create("alice", disk(1 << 30, 0), "").await;
+        assert!(
+            matches!(&r, Err(Error::DiskQuotaUnavailable(m)) if m.contains("install.sh --quota")),
+            "{r:?}"
+        );
+        assert!(matches!(
+            h.tenants.get("alice").await,
+            Err(Error::TenantNotFound(_))
+        ));
+
+        // The option, but quotas not switched on: the kernel is asked, and says no.
+        h.sys.set_quota_enforced(true);
+        h.sys.set_quota_switched_on(false);
+        let a = availability(&h.ctx).await?;
+        assert!(
+            !a.available && a.detail.contains("quotaon -u /fake"),
+            "{}",
+            a.detail
+        );
+        assert_eq!(
+            quota_calls(&h),
+            vec![xfs_quota_argv(&["-f", "-x"], &["state -u"])]
+        );
+
+        // The tools.
+        h.sys.set_quota_switched_on(true);
+        h.sys.set_missing(bin::QUOTAON);
+        let a = availability(&h.ctx).await?;
+        assert!(
+            !a.available && a.detail.contains("package quota") && a.detail.contains("next boot"),
+            "{}",
+            a.detail
+        );
+        h.sys.set_missing(bin::XFS_QUOTA);
+        assert!(availability(&h.ctx).await?.detail.contains("xfsprogs"));
+
+        // A file system that is neither.
+        h.sys.set_quota_fs("btrfs");
+        let a = availability(&h.ctx).await?;
+        assert!(
+            !a.available && a.detail.contains("XFS and ext4 only"),
+            "{}",
+            a.detail
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ext4_limits_are_set_and_read_with_the_foreign_mode() -> Result<()> {
+        let h = harness(true);
+        h.sys.set_quota_fs("ext4");
+        let a = availability(&h.ctx).await?;
+        assert!(a.available, "{}", a.detail);
+        assert_eq!(
+            a.detail,
+            "/fake/home is on /dev/fake0 (ext4) with user quotas enforced"
+                .replace("/fake/home", &h.ctx.config.home_base.display().to_string())
+        );
+        h.sys.clear_calls();
+        let (rec, _) = h.tenants.create("alice", disk(20 << 20, 300), "").await?;
+        assert_eq!(rec.uid, 20000);
+        let state = xfs_quota_argv(&["-f", "-x"], &["state -u"]);
+        let set = xfs_quota_argv(
+            &["-f", "-x"],
+            &[
+                "limit -u bsoft=20480k bhard=20480k isoft=300 ihard=300 20000",
+                "report -u -n -N -b -i -L 20000 -U 20000",
+            ],
+        );
+        // Availability is asked before anything is created, and again when the
+        // limit is applied; then the limit and its report.
+        assert_eq!(quota_calls(&h), vec![state.clone(), state.clone(), set]);
+        assert_eq!(h.sys.quota_limits(20000), (20480, 300));
+
+        // Usage and the whole table come from the same tool.
+        h.sys.set_quota_usage(20000, 4096, 12);
+        assert_eq!(
+            h.tenants.usage("alice").await?.disk_usage_bytes,
+            4096 * 1024
+        );
+        assert_eq!(
+            report_all(&h.ctx)
+                .await?
+                .and_then(|t| t.get(&20000).copied()),
+            Some(QuotaRow {
+                used_bytes: 4096 * 1024,
+                limit_bytes: 20480 * 1024,
+                inodes_used: 12,
+                inodes_limit: 300
+            })
+        );
+        // Raising, lowering and removing; deleting clears the uid.
+        h.tenants.update_limits("alice", disk(64 << 20, 0)).await?;
+        assert_eq!(h.sys.quota_limits(20000), (65536, 0));
+        h.tenants.update_limits("alice", disk(8 << 20, 150)).await?;
+        assert_eq!(h.sys.quota_limits(20000), (8192, 150));
+        h.tenants.update_limits("alice", Limits::default()).await?;
+        assert_eq!(h.sys.quota_limits(20000), (0, 0));
+        h.tenants.update_limits("alice", disk(8 << 20, 150)).await?;
+        h.tenants.delete("alice", false).await?;
+        assert_eq!(h.sys.quota_limits(20000), (0, 0));
+
+        // Switched off behind the daemon's back (the label of aquota.user
+        // was wrong at boot, say): refused, and usage is measured instead.
+        h.tenants.create("bob", Limits::default(), "").await?;
+        h.sys.set_quota_switched_on(false);
+        assert!(matches!(
+            h.tenants.update_limits("bob", disk(1 << 20, 0)).await,
+            Err(Error::DiskQuotaUnavailable(m)) if m.contains("not switched on")
+        ));
+        assert_eq!(usage(&h.ctx, 20000).await?, None);
         Ok(())
     }
 }

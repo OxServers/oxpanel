@@ -45,8 +45,9 @@ ProtectSystem=strict
 #            (chpasswd gets SFTP passwords on stdin, never in argv); nginx and systemd
 #            unit files (including the mount units of SFTP chroots); the sshd drop-in and the
 #            tenants' SFTP keys files (/etc/oxpanel-sftp). `sshd -t`/`-T` only read /etc/ssh.
-#            xfs_quota needs the block device, which PrivateDevices hides: it runs in a
-#            transient unit (systemd-run) and writes its report to /run/oxpanel/scratch.
+#            xfs_quota (XFS, and ext4 with -f) needs the block device, which PrivateDevices
+#            hides: it runs in a transient unit (systemd-run) and writes its report to
+#            /run/oxpanel/scratch.
 # /home:     tenant homes
 # /var/lib:  nginx -t temp dirs (/var/lib/nginx), the semanage policy store (/var/lib/selinux),
 #            the sssd cache (/var/lib/sss), the backup store (/var/lib/oxpanel-backups: the daemon

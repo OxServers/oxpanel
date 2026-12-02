@@ -86,8 +86,12 @@ pub mod bin {
     /// Removes empty SFTP chroot directories (run through `systemd-run`, in
     /// the host's mount namespace).
     pub const RMDIR: &str = "/usr/bin/rmdir";
-    /// Optional: only needed for disk quotas (XFS).
+    /// Optional: only needed for disk quotas. Sets and reads them on XFS, and
+    /// on ext4 too (`-f`, its mode for other file systems).
     pub const XFS_QUOTA: &str = "/usr/sbin/xfs_quota";
+    /// Optional: ext4 disk quotas only. Never run by the daemon: its presence
+    /// says whether the boot switches them on again (`quotaon.service`).
+    pub const QUOTAON: &str = "/usr/sbin/quotaon";
     /// Optional: PHP's command-line interpreter (php-cli), for PHP scheduled
     /// tasks. Executed by systemd in a task's unit, never by the daemon.
     pub const PHP_CLI: &str = "/usr/bin/php";
@@ -153,30 +157,44 @@ pub struct QuotaState {
     pub fs_type: String,
     /// The block device it is mounted from, as the host names it.
     pub device: PathBuf,
-    /// Per-user quotas are accounted *and* enforced by the kernel.
-    pub user_quota_enforced: bool,
+    /// Where it is mounted (as `/proc/self/mountinfo` writes it).
+    pub mount_point: PathBuf,
+    /// The mount options ask for user quotas. On XFS (`usrquota`) that means
+    /// they are accounted *and* enforced; on ext4 (`usrquota`, `quota`,
+    /// `usrjquota=<file>`) only that they can be switched on — whether they
+    /// are on is the kernel's quota state, which `quota.rs` asks for.
+    pub user_quota_option: bool,
 }
 
 /// Find the file system with device number `major:minor` in the text of
-/// `/proc/self/mountinfo` and report its type, source and quota state.
+/// `/proc/self/mountinfo` and report its type, source and quota option.
 ///
-/// Only XFS is supported: its super-block options show `usrquota` when user
-/// quotas are enforced (`uqnoenforce` when they are merely accounted, and
-/// `noquota` otherwise).
+/// XFS shows `usrquota` among its super-block options when user quotas are
+/// enforced (`uqnoenforce` when they are merely accounted, and `noquota`
+/// otherwise). ext4 shows `usrquota` (or `quota`) for the classic quota files
+/// or the `quota` feature, and `usrjquota=<file>` for journalled quota files.
 pub fn parse_mountinfo(text: &str, major: u64, minor: u64) -> Option<QuotaState> {
     let wanted = format!("{major}:{minor}");
     text.lines().find_map(|line| {
         // "<id> <parent> <maj:min> <root> <mount point> <options> [tags…] - <type> <source> <super options>"
         let (mount, fs) = line.split_once(" - ")?;
-        if mount.split(' ').nth(2)? != wanted {
+        let mut mount = mount.split(' ');
+        if mount.nth(2)? != wanted {
             return None;
         }
+        let mount_point = mount.nth(1)?;
         let mut fs = fs.split(' ');
         let (fs_type, device, options) = (fs.next()?, fs.next()?, fs.next().unwrap_or(""));
+        let option = |o: &str| match fs_type {
+            "xfs" => o == "usrquota",
+            "ext4" => o == "usrquota" || o == "quota" || o.starts_with("usrjquota="),
+            _ => false,
+        };
         Some(QuotaState {
             fs_type: fs_type.to_owned(),
             device: PathBuf::from(device),
-            user_quota_enforced: fs_type == "xfs" && options.split(',').any(|o| o == "usrquota"),
+            mount_point: PathBuf::from(mount_point),
+            user_quota_option: options.split(',').any(option),
         })
     })
 }
@@ -276,6 +294,9 @@ mod tests {
 95 92 252:2 / /boot/efi rw,relatime shared:47 - vfat /dev/vda2 rw,fmask=0077
 99 70 252:5 / /data rw,relatime - xfs /dev/mapper/vg-data rw,attr2,uqnoenforce
 100 70 252:6 / /old rw,relatime - ext4 /dev/vda6 rw,usrquota
+101 70 252:7 / /home rw,relatime shared:2 - ext4 /dev/vda7 rw,seclabel,jqfmt=vfsv1,usrjquota=aquota.user
+102 70 252:8 / /srv rw,relatime - ext4 /dev/vda8 rw,seclabel
+103 70 252:9 / /tmp rw,relatime - tmpfs tmpfs rw,usrquota
 ";
 
     #[test]
@@ -303,21 +324,33 @@ frank:!*:20000::::::
     }
 
     #[test]
-    fn mountinfo_tells_whether_user_quotas_are_enforced() {
+    fn mountinfo_tells_whether_user_quotas_are_asked_for() {
         let root = parse_mountinfo(MOUNTINFO, 252, 4);
         assert_eq!(
             root,
             Some(QuotaState {
                 fs_type: "xfs".into(),
                 device: PathBuf::from("/dev/vda4"),
-                user_quota_enforced: true,
+                mount_point: PathBuf::from("/"),
+                user_quota_option: true,
             })
         );
-        let enforced =
-            |minor| parse_mountinfo(MOUNTINFO, 252, minor).map(|q| q.user_quota_enforced);
-        assert_eq!(enforced(3), Some(false), "noquota");
-        assert_eq!(enforced(5), Some(false), "accounted but not enforced");
-        assert_eq!(enforced(6), Some(false), "only XFS is supported");
+        let option = |minor| parse_mountinfo(MOUNTINFO, 252, minor).map(|q| q.user_quota_option);
+        assert_eq!(option(3), Some(false), "noquota");
+        assert_eq!(option(5), Some(false), "accounted but not enforced");
+        assert_eq!(option(6), Some(true), "ext4 with usrquota");
+        assert_eq!(option(8), Some(false), "ext4 without quota options");
+        assert_eq!(option(9), Some(false), "neither XFS nor ext4");
+        // The VM's root after `install.sh --quota` (copied from AlmaLinux 9.8).
+        assert_eq!(
+            parse_mountinfo(MOUNTINFO, 252, 7),
+            Some(QuotaState {
+                fs_type: "ext4".into(),
+                device: PathBuf::from("/dev/vda7"),
+                mount_point: PathBuf::from("/home"),
+                user_quota_option: true,
+            })
+        );
         assert_eq!(
             parse_mountinfo(MOUNTINFO, 252, 5).map(|q| q.device),
             Some(PathBuf::from("/dev/mapper/vg-data"))

@@ -19,7 +19,7 @@
 //!   certificate authority through a separate, unprivileged client;
 //!   [`auto_https`] does so for every site by itself.
 //! - [`sftp`]     — SFTP-only file access for tenants (sshd drop-in, keys, chroot).
-//! - [`quota`]    — per-tenant disk quotas (XFS user quotas).
+//! - [`quota`]    — per-tenant disk quotas (XFS or ext4 user quotas).
 //! - [`db`]       — tenant databases and database users; one submodule per
 //!   engine ([`db::mariadb`] is the only place that builds SQL or talks to
 //!   the server).

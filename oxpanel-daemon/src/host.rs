@@ -1512,6 +1512,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reports_disk_quota_drift_on_ext4() -> Result<()> {
+        let h = harness().await;
+        let disk = Limits::default()
+            .with_disk(10 << 20, 1000)
+            .unwrap_or_else(|e| panic!("{e}"));
+        h.sys.set_quota_fs("ext4");
+        h.sys.set_quota_enforced(true);
+        let i = h.host.info().await?.facilities;
+        assert!(i.disk_quota, "{}", i.disk_quota_detail);
+        assert!(
+            i.disk_quota_detail.contains("(ext4)"),
+            "{}",
+            i.disk_quota_detail
+        );
+        h.tenants.update_limits("alice", disk).await?;
+        assert_eq!(h.host.reconcile().await?, vec![]);
+        h.sys.set_quota_limits(20_000, 1, 0);
+        assert_eq!(
+            kinds(&h.host.reconcile().await?),
+            vec![(DriftKind::DiskQuotaDrift, "alice")]
+        );
+        // Quotas switched off (quotaon.service failed at boot, say).
+        h.sys.set_quota_switched_on(false);
+        let i = h.host.info().await?.facilities;
+        assert!(!i.disk_quota && i.disk_quota_detail.contains("not switched on"));
+        let drifts = h.host.reconcile().await?;
+        assert_eq!(kinds(&drifts), vec![(DriftKind::DiskQuotaDrift, "alice")]);
+        assert!(drifts
+            .first()
+            .is_some_and(|d| d.detail.contains("not enforced") && d.detail.contains("quotaon")));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn reports_disk_quota_drift() -> Result<()> {
         let h = harness().await;
         let disk = Limits::default()

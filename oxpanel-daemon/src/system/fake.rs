@@ -53,8 +53,8 @@ struct Inner {
     track_units: bool,
     /// Transient units started with `systemd-run --unit=…`.
     started_units: std::collections::BTreeSet<String>,
-    /// User quotas are enforced on the (one) fake file system.
-    quota_enforced: bool,
+    /// The (one) fake file system holding the homes, as far as quotas go.
+    quota_fs: FakeQuotaFs,
     /// Per-uid quota state of the fake file system.
     quotas: BTreeMap<u32, FakeQuota>,
     ssh: FakeSsh,
@@ -139,6 +139,18 @@ fn fake_ssh_and_accounts(i: &mut Inner, spec: &CommandSpec) -> Option<CommandOut
         }
         _ => return None,
     })
+}
+
+/// What the fake file system holding the homes does about quotas.
+#[derive(Debug, Default)]
+struct FakeQuotaFs {
+    /// Mounted with the user quota option (on XFS: enforced; on ext4 see
+    /// `switched_off`).
+    enforced: bool,
+    /// File-system type; `None` = XFS.
+    fs_type: Option<&'static str>,
+    /// ext4 only: mounted with the option but quotas not switched on (`quotaon`).
+    switched_off: bool,
 }
 
 /// One user's row in the fake quota table (blocks in KiB, as `xfs_quota` prints).
@@ -231,7 +243,21 @@ impl FakeSystem {
     /// Turn kernel-enforced user quotas on the fake file system on or off.
     pub fn set_quota_enforced(&self, on: bool) {
         if let Ok(mut i) = self.inner.lock() {
-            i.quota_enforced = on;
+            i.quota_fs.enforced = on;
+        }
+    }
+
+    /// Put the homes on another file system type (`"ext4"`, `"btrfs"`, …).
+    pub fn set_quota_fs(&self, fs_type: &'static str) {
+        if let Ok(mut i) = self.inner.lock() {
+            i.quota_fs.fs_type = Some(fs_type);
+        }
+    }
+
+    /// ext4: user quotas switched on in the kernel (`quotaon`) or not.
+    pub fn set_quota_switched_on(&self, on: bool) {
+        if let Ok(mut i) = self.inner.lock() {
+            i.quota_fs.switched_off = !on;
         }
     }
 
@@ -714,7 +740,29 @@ fn fake_xfs_quota(i: &mut Inner, args: &[OsString]) -> CommandOutput {
         return output(program, 1, "", "fake: no StandardOutput file");
     };
     let mut text = String::new();
-    if !i.quota_enforced || args.last().map(String::as_str) != Some(FAKE_DEVICE) {
+    let fs = i.quota_fs.fs_type.unwrap_or("xfs");
+    // Without -f xfs_quota ignores what is not XFS; with it, it uses the
+    // kernel's generic interface (and on XFS behaves the same).
+    let foreign = args.iter().any(|a| a == "-f");
+    let usable = fs == "xfs" || (fs == "ext4" && foreign);
+    let enforced = i.quota_fs.enforced && !(fs == "ext4" && i.quota_fs.switched_off);
+    if usable && args.last().map(String::as_str) == Some(FAKE_DEVICE) {
+        for command in args
+            .iter()
+            .zip(args.iter().skip(1))
+            .filter(|(flag, _)| *flag == "-c")
+            .map(|(_, command)| command)
+        {
+            if command == "state -u" {
+                let flag = if enforced { "ON" } else { "OFF" };
+                let _ = writeln!(
+                    text,
+                    "User quota state on /fake ({FAKE_DEVICE})\n  Accounting: {flag}\n  Enforcement: {flag}\n  Inode: #16 (16 blocks, 1 extents)"
+                );
+            }
+        }
+    }
+    if !usable || !enforced || args.last().map(String::as_str) != Some(FAKE_DEVICE) {
         // What the real tool does on a file system without quotas: nothing.
         return match std::fs::write(out_path, text) {
             Ok(()) => output(program, 0, "", ""),
@@ -1095,10 +1143,12 @@ impl System for FakeSystem {
     }
 
     async fn quota_state(&self, _path: &Path) -> Result<QuotaState> {
+        let i = self.lock()?;
         Ok(QuotaState {
-            fs_type: "xfs".to_owned(),
+            fs_type: i.quota_fs.fs_type.unwrap_or("xfs").to_owned(),
             device: PathBuf::from(FAKE_DEVICE),
-            user_quota_enforced: self.lock()?.quota_enforced,
+            mount_point: PathBuf::from("/fake"),
+            user_quota_option: i.quota_fs.enforced,
         })
     }
 }
