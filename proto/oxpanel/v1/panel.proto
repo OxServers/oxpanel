@@ -439,6 +439,12 @@ service OxPanelEngine {
   rpc GetAppFolders(GetAppFoldersRequest) returns (AppFolders);
   // Replace the list. `vhost`.
   rpc SetAppFolders(SetAppFoldersRequest) returns (AppFolders);
+
+  // --- Scheduled tasks on the minute (engine 0.5.0) ---
+  // How many of a tenant's tasks may run every minute at second 0
+  // (ScheduledTaskSpec.on_the_minute), 0..10; a staff decision (a plan).
+  // Lowering it below what the tenant has is FAILED_PRECONDITION.
+  rpc SetTenantTaskLimits(SetTenantTaskLimitsRequest) returns (UpdateTenantResponse);
 }
 
 // Per-tenant resource limits, applied through systemd (cgroups v2).
@@ -492,6 +498,9 @@ message Tenant {
   // Caps on the PHP settings of the tenant's sites (SetTenantPhpLimits);
   // 0 = the host maximum.
   PhpLimits php_limits = 13;
+  // Engine 0.5.0: how many of the tenant's scheduled tasks may run on the
+  // minute (SetTenantTaskLimits); 0 = none.
+  uint32 minute_tasks = 14;
 }
 
 enum TenantState {
@@ -2066,6 +2075,12 @@ message ScheduledTaskSpec {
   uint32 timeout_seconds = 8;
   // Not run on its schedule (RunScheduledTask still runs it).
   bool disabled = 9;
+  // Engine 0.5.0: every minute at second 0, without the random start delay,
+  // for a framework's scheduler (Laravel's `schedule:run` runs only what is
+  // due in the minute it starts in). Only with EVERY_MINUTES and interval 1;
+  // allowed whatever HostInfo.task_min_interval_minutes says, up to the
+  // account's Tenant.minute_tasks (RESOURCE_EXHAUSTED beyond it).
+  bool on_the_minute = 10;
 }
 
 message ScheduledTask {
@@ -3456,4 +3471,9 @@ message AppFolders {
   repeated WebFolder folders = 2;
   uint32 max_folders = 3;
   bool changed = 4;
+}
+
+message SetTenantTaskLimitsRequest {
+  string username = 1;
+  uint32 minute_tasks = 2;
 }

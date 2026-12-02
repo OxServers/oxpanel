@@ -149,6 +149,7 @@ fn tenant_record(name: &Username, home: &Path) -> TenantRecord {
         sftp_keys: Vec::new(),
         sftp_password: false,
         php_limits: oxpanel_daemon::php_settings::PhpLimits::default(),
+        minute_tasks: 0,
     }
 }
 

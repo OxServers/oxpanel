@@ -52,6 +52,7 @@ fn task_spec_from(spec: pb::ScheduledTaskSpec) -> RawSpec {
         },
         timeout_secs: spec.timeout_seconds,
         disabled: spec.disabled,
+        on_the_minute: spec.on_the_minute,
     }
 }
 
@@ -112,6 +113,7 @@ fn task_to(rec: &TaskRecord, status: &TaskStatus) -> pb::ScheduledTask {
             schedule: Some(schedule_to(rec.schedule, &rec.time_zone)),
             timeout_seconds: rec.timeout_secs,
             disabled: !rec.enabled,
+            on_the_minute: rec.on_the_minute,
         }),
         calendar: rec.schedule.calendar(&rec.time_zone),
         unit,
@@ -361,6 +363,22 @@ impl Engine {
         let (rec, changed) = self
             .vhosts
             .set_tenant_php_limits(&r.username, &php_limits_from(r.limits))
+            .await
+            .map_err(|e| fail(RPC, &peer, e))?;
+        Ok(updated(&rec, changed))
+    }
+
+    pub(super) async fn set_tenant_task_limits_rpc(
+        &self,
+        req: Request<pb::SetTenantTaskLimitsRequest>,
+    ) -> Result<Response<pb::UpdateTenantResponse>, Status> {
+        const RPC: &str = "SetTenantTaskLimits";
+        let peer = self.authorise(&req, RPC, Scope::Tenant)?;
+        let r = req.into_inner();
+        info!(rpc = RPC, peer, username = %r.username, minute_tasks = r.minute_tasks, "request");
+        let (rec, changed) = self
+            .tasks
+            .set_minute_tasks(&r.username, r.minute_tasks)
             .await
             .map_err(|e| fail(RPC, &peer, e))?;
         Ok(updated(&rec, changed))

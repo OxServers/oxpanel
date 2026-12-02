@@ -74,6 +74,7 @@ fn tenant() -> TenantRecord {
         sftp_keys: Vec::new(),
         sftp_password: false,
         php_limits: PhpLimits::default(),
+        minute_tasks: 0,
     }
 }
 
@@ -164,7 +165,7 @@ proptest! {
                 version: 1, tenant: "alice".into(), name: "u".into(), kind: TaskKind::Url,
                 script: String::new(), args: Vec::new(), virtualenv: String::new(), url: u.clone(),
                 schedule: task::Schedule::Daily { hour: 1, minute: 0 }, time_zone: String::new(),
-                timeout_secs: 60, enabled: true, created_at_unix: 0,
+                timeout_secs: 60, enabled: true, created_at_unix: 0, on_the_minute: false,
             };
             let argv = task::argv(&rec, Path::new("/home/alice")).unwrap();
             let resolve = format!("{host}:443:127.0.0.1");

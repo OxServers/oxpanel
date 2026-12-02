@@ -47,7 +47,14 @@ pub(crate) enum TaskCmd {
         /// Saved, but not run on its schedule (`task run` still runs it).
         #[arg(long)]
         disabled: bool,
+        /// With --schedule "every 1m": at second 0 of every minute, no random
+        /// delay (a framework's scheduler, e.g. Laravel's schedule:run).
+        /// Needs room in the tenant's `task minute-limit`.
+        #[arg(long)]
+        on_the_minute: bool,
     },
+    /// How many of the tenant's tasks may run on the minute (0-10; staff).
+    MinuteLimit { tenant: String, count: u32 },
     /// The tenant's tasks, with their last and next run.
     List { tenant: String },
     /// Run a task now (returns at once; see `task log`).
@@ -264,13 +271,14 @@ fn print_task(t: &pb::ScheduledTask) {
         spec.url.clone()
     };
     say!(
-        "task={} tenant={} kind={} run={} args={} enabled={} calendar=\"{}\" timeout={} running={} last_started={} last_finished={} last_result={} last_exit_status={} next_run={} unit={}",
+        "task={} tenant={} kind={} run={} args={} enabled={} on_the_minute={} calendar=\"{}\" timeout={} running={} last_started={} last_finished={} last_result={} last_exit_status={} next_run={} unit={}",
         spec.name,
         t.tenant,
         kind,
         what,
         if spec.args.is_empty() { "-".to_owned() } else { spec.args.join(" ") },
         !spec.disabled,
+        spec.on_the_minute,
         t.calendar,
         spec.timeout_seconds,
         t.running,
@@ -281,6 +289,24 @@ fn print_task(t: &pb::ScheduledTask) {
         ts!(t.next_run),
         t.unit,
     );
+}
+
+async fn minute_limit(c: &mut Client, tenant: String, count: u32) -> Result<(), tonic::Status> {
+    let r = c
+        .set_tenant_task_limits(pb::SetTenantTaskLimitsRequest {
+            username: tenant,
+            minute_tasks: count,
+        })
+        .await?
+        .into_inner();
+    let t = r.tenant.unwrap_or_default();
+    say!(
+        "tenant={} minute_tasks={} changed={}",
+        t.username,
+        t.minute_tasks,
+        r.changed
+    );
+    Ok(())
 }
 
 pub(crate) async fn run_task(c: &mut Client, cmd: TaskCmd) -> Result<ExitCode, tonic::Status> {
@@ -295,6 +321,7 @@ pub(crate) async fn run_task(c: &mut Client, cmd: TaskCmd) -> Result<ExitCode, t
             venv,
             timeout,
             disabled,
+            on_the_minute,
         } => {
             let schedule =
                 parse_schedule(&schedule, &tz).map_err(tonic::Status::invalid_argument)?;
@@ -324,6 +351,7 @@ pub(crate) async fn run_task(c: &mut Client, cmd: TaskCmd) -> Result<ExitCode, t
                         schedule: Some(schedule),
                         timeout_seconds: timeout,
                         disabled,
+                        on_the_minute,
                     }),
                 })
                 .await?
@@ -358,6 +386,7 @@ pub(crate) async fn run_task(c: &mut Client, cmd: TaskCmd) -> Result<ExitCode, t
                 say!("{line}");
             }
         }
+        TaskCmd::MinuteLimit { tenant, count } => minute_limit(c, tenant, count).await?,
         TaskCmd::Delete { tenant, name } => {
             let r = c
                 .delete_scheduled_task(pb::DeleteScheduledTaskRequest { tenant, name })

@@ -12,7 +12,11 @@
 //!   a task never overlaps with itself;
 //! - the timer carries the schedule (`OnCalendar=`) and a fixed random delay
 //!   per unit, so a thousand "every hour" tasks do not start in the same
-//!   second.
+//!   second; except a task "on the minute" (engine 0.5.0): every minute at
+//!   second 0, for a framework's scheduler (Laravel's `schedule:run` runs
+//!   only what is due in the minute it starts in). An account may have as
+//!   many of those as staff allow it (`SetTenantTaskLimits`, 0 by default),
+//!   whatever the host's minimum interval.
 //!
 //! Not a crontab: a crontab line is run by a shell, outside the tenant's
 //! slice, with no time limit and no overlap protection.
@@ -57,6 +61,8 @@ pub const DEFAULT_TIMEOUT_SECS: u32 = 300;
 pub const MIN_TIMEOUT_SECS: u32 = 10;
 /// Upper bound of the per-unit random delay.
 const SPREAD_MAX_SECS: u32 = 900;
+/// Most tasks "on the minute" staff can allow one account.
+pub const MAX_MINUTE_TASKS: u32 = 10;
 /// Lines of output returned by [`TaskService::read_log`].
 const LOG_LINES: &str = "200";
 /// What a URL task's request says it is.
@@ -131,6 +137,15 @@ impl Schedule {
     /// Validate a schedule; returns it and its time zone ("" for the "every
     /// N minutes" form, which does not depend on one).
     pub fn parse(raw: &RawSchedule, cfg: &Essentials) -> Result<(Self, String)> {
+        Self::parse_with_min(raw, cfg, cfg.task_min_interval_minutes)
+    }
+
+    /// [`Self::parse`] with another shortest interval than the host's.
+    fn parse_with_min(
+        raw: &RawSchedule,
+        cfg: &Essentials,
+        min_minutes: u32,
+    ) -> Result<(Self, String)> {
         const F: &str = "spec.schedule";
         let minute = || bounded(raw.minute, 0, 59, "spec.schedule.minute");
         let hour = || bounded(raw.hour, 0, 23, "spec.schedule.hour");
@@ -143,13 +158,10 @@ impl Schedule {
                         "every N minutes: N must be 1, 2, 3, 4, 5, 6, 10, 12, 15, 20 or 30",
                     ));
                 }
-                if raw.interval < cfg.task_min_interval_minutes {
+                if raw.interval < min_minutes {
                     return Err(Error::invalid(
                         "spec.schedule.interval",
-                        format!(
-                            "this host runs tasks at most every {} minutes",
-                            cfg.task_min_interval_minutes
-                        ),
+                        format!("this host runs tasks at most every {min_minutes} minutes"),
                     ));
                 }
                 Self::EveryMinutes {
@@ -184,13 +196,10 @@ impl Schedule {
             },
         };
         let shortest = schedule.period_secs() / 60;
-        if shortest < cfg.task_min_interval_minutes {
+        if shortest < min_minutes {
             return Err(Error::invalid(
                 "spec.schedule",
-                format!(
-                    "this host runs tasks at most every {} minutes",
-                    cfg.task_min_interval_minutes
-                ),
+                format!("this host runs tasks at most every {min_minutes} minutes"),
             ));
         }
         let time_zone = match schedule {
@@ -396,6 +405,8 @@ pub struct RawSpec {
     pub schedule: RawSchedule,
     pub timeout_secs: u32,
     pub disabled: bool,
+    /// Every minute at second 0 (the schedule must be "every 1 minute").
+    pub on_the_minute: bool,
 }
 
 /// A scheduled task OxPanel created for a tenant.
@@ -423,6 +434,27 @@ pub struct TaskRecord {
     pub timeout_secs: u32,
     pub enabled: bool,
     pub created_at_unix: u64,
+    /// Every minute at second 0, without the random delay (engine 0.5.0).
+    /// Not written while false, so older records stay as they were.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub on_the_minute: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if signature
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// A task on the minute is "every 1 minute"; nothing else.
+fn check_on_the_minute(schedule: &Schedule) -> Result<()> {
+    if *schedule == (Schedule::EveryMinutes { interval: 1 }) {
+        Ok(())
+    } else {
+        Err(Error::invalid(
+            "spec.on_the_minute",
+            "only for the every-N-minutes form with N = 1",
+        ))
+    }
 }
 
 impl TaskRecord {
@@ -446,7 +478,15 @@ pub fn parse_spec(raw: &RawSpec, cfg: &Essentials) -> Result<TaskRecord> {
     let kind = raw
         .kind
         .ok_or_else(|| Error::invalid("spec.kind", "PHP, NODE, PYTHON or URL"))?;
-    let (schedule, time_zone) = Schedule::parse(&raw.schedule, cfg)?;
+    // On the minute: the host's minimum does not apply; the account's
+    // allowance does (checked by the service, which knows the account).
+    let (schedule, time_zone) = if raw.on_the_minute {
+        let parsed = Schedule::parse_with_min(&raw.schedule, cfg, 1)?;
+        check_on_the_minute(&parsed.0)?;
+        parsed
+    } else {
+        Schedule::parse(&raw.schedule, cfg)?
+    };
     let timeout_secs = match raw.timeout_secs {
         0 => DEFAULT_TIMEOUT_SECS.min(cfg.task_max_timeout_secs),
         t => bounded(
@@ -503,7 +543,19 @@ pub fn parse_spec(raw: &RawSpec, cfg: &Essentials) -> Result<TaskRecord> {
         timeout_secs,
         enabled: !raw.disabled,
         created_at_unix: 0,
+        on_the_minute: raw.on_the_minute,
     })
+}
+
+/// A tenant may have `wanted` tasks on the minute.
+fn check_minute_allowance(tenant: &TenantRecord, wanted: usize) -> Result<()> {
+    if wanted > tenant.minute_tasks as usize {
+        return Err(Error::MinuteTaskLimitReached {
+            tenant: tenant.username.clone(),
+            max: tenant.minute_tasks,
+        });
+    }
+    Ok(())
 }
 
 /// Re-check a record (a file) before it is saved or rendered.
@@ -511,6 +563,9 @@ fn check_record(rec: &TaskRecord) -> Result<(Username, String)> {
     let tenant = Username::parse_field(&rec.tenant, "tenant")?;
     let name = parse_name(&rec.name, "name")?;
     rec.schedule.check()?;
+    if rec.on_the_minute {
+        check_on_the_minute(&rec.schedule)?;
+    }
     for a in &rec.args {
         parse_arg(a)?;
     }
@@ -744,7 +799,17 @@ pub fn render_timer(rec: &TaskRecord) -> Result<String> {
     let (name, task) = check_record(rec)?;
     let service = format!("{}.service", unit_base(&name, &task));
     let calendar = rec.schedule.calendar(&rec.time_zone);
-    let delay = rec.schedule.randomized_delay_secs();
+    let spread = if rec.on_the_minute {
+        "# On the minute: second 0 of every minute, no offset (a framework's scheduler).
+RandomizedDelaySec=0s"
+            .to_owned()
+    } else {
+        format!(
+            "# A fixed offset per unit: each task keeps its interval, tasks do not start together.
+RandomizedDelaySec={}s",
+            rec.schedule.randomized_delay_secs()
+        )
+    };
     Ok(format!(
         "{HEADER}[Unit]
 Description=Schedule of OxPanel task {task} of account {name}
@@ -753,8 +818,7 @@ Documentation=https://github.com/OxServers/oxpanel
 [Timer]
 Unit={service}
 OnCalendar={calendar}
-# A fixed offset per unit: each task keeps its interval, tasks do not start together.
-RandomizedDelaySec={delay}s
+{spread}
 FixedRandomDelay=yes
 AccuracySec=1s
 # Missed runs (the host was off) are not caught up, as with cron.
@@ -953,6 +1017,42 @@ impl TaskService {
     /// every precondition checked before anything is written; the record
     /// is written before the units, so a repeated request completes an
     /// interrupted one. Returns the record and whether anything changed.
+    /// Set how many of the tenant's tasks may run on the minute (staff).
+    /// Lowering it below what the tenant has is refused: change or delete
+    /// those tasks first. Returns the record and whether it changed.
+    pub async fn set_minute_tasks(
+        &self,
+        tenant: &str,
+        minute_tasks: u32,
+    ) -> Result<(TenantRecord, bool)> {
+        let name = Username::parse_field(tenant, "username")?;
+        if minute_tasks > MAX_MINUTE_TASKS {
+            return Err(Error::invalid(
+                "minute_tasks",
+                format!("must be 0..={MAX_MINUTE_TASKS}"),
+            ));
+        }
+        let _guard = self.ctx.lock.lock().await;
+        let mut rec = self.ready_tenant(&name)?;
+        let have = list_for(&self.ctx.config, name.as_str())?
+            .iter()
+            .filter(|t| t.on_the_minute)
+            .count();
+        if have > minute_tasks as usize {
+            return Err(Error::MinuteTasksInUse {
+                tenant: name.to_string(),
+                have,
+            });
+        }
+        if rec.minute_tasks == minute_tasks {
+            return Ok((rec, false));
+        }
+        rec.minute_tasks = minute_tasks;
+        self.ctx.store.save_tenant(&rec)?;
+        info!(tenant = %name, minute_tasks, "tasks on the minute allowed");
+        Ok((rec, true))
+    }
+
     pub async fn put(&self, tenant: &str, raw: &RawSpec) -> Result<(TaskRecord, bool)> {
         let name = Username::parse_field(tenant, "tenant")?;
         let cfg = &self.ctx.config;
@@ -974,6 +1074,13 @@ impl TaskService {
         }
         self.require_runtime(draft.kind).await?;
         let existing = load(cfg, &name, &draft.name)?;
+        if draft.on_the_minute {
+            let others = list_for(cfg, name.as_str())?
+                .iter()
+                .filter(|t| t.on_the_minute && t.name != draft.name)
+                .count();
+            check_minute_allowance(&tenant_rec, others + 1)?;
+        }
         if existing.is_none() {
             let max = cfg.essentials.task_max_per_tenant;
             if list_for(cfg, name.as_str())?.len() >= max as usize {
@@ -1367,6 +1474,7 @@ pub(crate) mod tests {
             sftp_keys: Vec::new(),
             sftp_password: false,
             php_limits: crate::php_settings::PhpLimits::default(),
+            minute_tasks: 0,
         }
     }
 
@@ -1931,6 +2039,95 @@ WantedBy=timers.target
             vec![v(&["disable", "--now", "--", timer])]
         );
         assert!(units.service.exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tasks_on_the_minute_need_the_accounts_allowance() -> Result<()> {
+        let h = harness();
+        // The host runs tasks at most every 5 minutes (the default).
+        assert_eq!(h.ctx.config.essentials.task_min_interval_minutes, 5);
+        let every = |interval| RawSchedule {
+            form: Some(Form::EveryMinutes),
+            interval,
+            ..RawSchedule::default()
+        };
+        let laravel = RawSpec {
+            name: "scheduler".into(),
+            kind: Some(TaskKind::Php),
+            script: "web/app.example/artisan".into(),
+            args: vec!["schedule:run".into()],
+            schedule: every(1),
+            on_the_minute: true,
+            ..RawSpec::default()
+        };
+        // Without the flag "every 1 minute" is below the host's minimum.
+        let plain = RawSpec {
+            on_the_minute: false,
+            ..laravel.clone()
+        };
+        assert!(h.svc.put("alice", &plain).await.is_err());
+        // With it, the account's allowance decides: 0 by default.
+        assert!(matches!(
+            h.svc.put("alice", &laravel).await,
+            Err(Error::MinuteTaskLimitReached { max: 0, .. })
+        ));
+        // Only "every 1 minute".
+        for wrong in [
+            RawSpec {
+                schedule: every(5),
+                ..laravel.clone()
+            },
+            RawSpec {
+                schedule: RawSchedule {
+                    form: Some(Form::Daily),
+                    ..RawSchedule::default()
+                },
+                ..laravel.clone()
+            },
+        ] {
+            let e = h.svc.put("alice", &wrong).await.err();
+            assert!(
+                e.as_ref()
+                    .is_some_and(|e| e.to_string().contains("on_the_minute")),
+                "{e:?}"
+            );
+        }
+        assert!(h.svc.set_minute_tasks("alice", 11).await.is_err());
+        assert!(h.svc.set_minute_tasks("alice", 1).await?.1);
+        assert!(!h.svc.set_minute_tasks("alice", 1).await?.1);
+        let (rec, changed) = h.svc.put("alice", &laravel).await?;
+        assert!(changed && rec.on_the_minute);
+        let units = TaskUnits::of(&h.ctx.config, &rec)?;
+        let timer = std::fs::read_to_string(&units.timer).unwrap_or_default();
+        assert!(timer.contains("OnCalendar=*-*-* *:00/01:00\n"), "{timer}");
+        assert!(timer.contains("\nRandomizedDelaySec=0s\n"), "{timer}");
+        // Saving it again is fine; a second one is over the allowance.
+        assert!(!h.svc.put("alice", &laravel).await?.1);
+        let second = RawSpec {
+            name: "queue".into(),
+            ..laravel.clone()
+        };
+        assert!(matches!(
+            h.svc.put("alice", &second).await,
+            Err(Error::MinuteTaskLimitReached { max: 1, .. })
+        ));
+        // The allowance cannot go below what the account has.
+        assert!(matches!(
+            h.svc.set_minute_tasks("alice", 0).await,
+            Err(Error::MinuteTasksInUse { have: 1, .. })
+        ));
+        // Other tasks keep their spread; a record without the field is plain.
+        let (other, _) = h.svc.put("alice", &raw("job", TaskKind::Php)).await?;
+        assert!(!other.on_the_minute);
+        let t = std::fs::read_to_string(TaskUnits::of(&h.ctx.config, &other)?.timer)
+            .unwrap_or_default();
+        assert!(t.contains("RandomizedDelaySec=899s"));
+        let json = serde_json::to_string(&other).unwrap_or_default();
+        assert!(!json.contains("on_the_minute"));
+        // Back to a plain schedule: the allowance is free again.
+        h.svc.delete("alice", "scheduler").await?;
+        assert!(h.svc.set_minute_tasks("alice", 0).await?.1);
         Ok(())
     }
 

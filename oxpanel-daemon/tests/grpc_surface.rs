@@ -216,6 +216,8 @@ fn scope_table() -> BTreeMap<&'static str, Scope> {
         ("SetBlockedPaths", Scope::VHost),
         ("GetAppFolders", Scope::Read),
         ("SetAppFolders", Scope::VHost),
+        // How many tasks may run on the minute: a staff decision, like the PHP caps.
+        ("SetTenantTaskLimits", Scope::Tenant),
     ]
     .into_iter()
     .collect()

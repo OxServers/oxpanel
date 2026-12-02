@@ -400,6 +400,7 @@ fn tenant_to(rec: &TenantRecord) -> pb::Tenant {
         sftp_password: rec.sftp_password,
         php_limits: (!rec.php_limits.is_empty())
             .then(|| essentials::php_limits_to(&rec.php_limits)),
+        minute_tasks: rec.minute_tasks,
     }
 }
 
@@ -2565,6 +2566,14 @@ impl OxPanelEngine for Engine {
         req: Request<pb::SetAppFoldersRequest>,
     ) -> Result<Response<pb::AppFolders>, Status> {
         self.set_app_folders_rpc(req).await
+    }
+
+    // --- Scheduled tasks on the minute (engine 0.5.0) ---
+    async fn set_tenant_task_limits(
+        &self,
+        req: Request<pb::SetTenantTaskLimitsRequest>,
+    ) -> Result<Response<pb::UpdateTenantResponse>, Status> {
+        self.set_tenant_task_limits_rpc(req).await
     }
 }
 

@@ -235,6 +235,12 @@ pub enum Error {
 
     #[error("tenant '{tenant}' already has the maximum of {max} scheduled tasks")]
     TaskLimitReached { tenant: String, max: u32 },
+    /// Engine 0.5.0: no room for another task on the minute.
+    #[error("tenant '{tenant}' may have {max} tasks on the minute (SetTenantTaskLimits)")]
+    MinuteTaskLimitReached { tenant: String, max: u32 },
+    /// Engine 0.5.0: the allowance cannot go below what the tenant has.
+    #[error("tenant '{tenant}' has {have} tasks on the minute; change or delete them first")]
+    MinuteTasksInUse { tenant: String, have: usize },
 
     /// PHP settings were sent for a site that does not run PHP.
     #[error("virtual host '{0}' does not run PHP; enable PHP first")]
@@ -369,6 +375,8 @@ impl Error {
                 | Self::TooManyUploads(_)
                 | Self::TaskNotFound { .. }
                 | Self::TaskLimitReached { .. }
+                | Self::MinuteTaskLimitReached { .. }
+                | Self::MinuteTasksInUse { .. }
                 | Self::PhpNotEnabled(_)
                 | Self::DnsUnavailable(_)
                 | Self::DnsZoneNotFound(_)
@@ -438,7 +446,8 @@ impl From<Error> for Status {
             | Error::DnsUnavailable(_)
             | Error::DnsConflict(_)
             | Error::TenantHasDnsZones(_)
-            | Error::TenantHasMailDomains(_) => Status::failed_precondition(message),
+            | Error::TenantHasMailDomains(_)
+            | Error::MinuteTasksInUse { .. } => Status::failed_precondition(message),
             Error::DnsZoneNotFound(_) | Error::DnsRecordNotFound { .. } => {
                 Status::not_found(message)
             }
@@ -450,6 +459,7 @@ impl From<Error> for Status {
             | Error::TooManyFileJobs
             | Error::TooManyUploads(_)
             | Error::TaskLimitReached { .. }
+            | Error::MinuteTaskLimitReached { .. }
             | Error::BackupNoSpace { .. } => Status::resource_exhausted(message),
             Error::Mail { code, .. } => code.status(message),
             Error::Web { code, .. } => code.status(message),

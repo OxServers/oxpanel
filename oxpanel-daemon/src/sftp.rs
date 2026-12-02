@@ -1444,6 +1444,7 @@ pub(crate) mod tests {
             }],
             sftp_password: false,
             php_limits: crate::php_settings::PhpLimits::default(),
+            minute_tasks: 0,
         };
         assert!(render_keys_file(&t).is_ok());
         let good = t.sftp_keys.clone();
