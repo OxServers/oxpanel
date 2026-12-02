@@ -165,6 +165,17 @@ server {
         return 404;
     }
 
+    # Well-known files (security.txt, app links, ...): static files only.
+    location ^~ /.well-known/ {
+        location ~ "^/[.]well-known/(.*/)?[.]" {
+            return 404;
+        }
+        location ~ [.]php$ {
+            return 404;
+        }
+        try_files $uri =404;
+    }
+
     location / {
         try_files $uri $uri/ =404;
     }
@@ -1561,6 +1572,39 @@ fn folder_rules_render_before_php_and_inside_protected_folders() {
     // Suspended: nothing of it.
     let s = render(&folder_tools(), Mode::Php, None, true);
     assert!(!s.contains("/private") && !s.contains("wp-content"));
+}
+
+#[test]
+fn well_known_files_are_static_for_every_site() {
+    for mode in [Mode::Static, Mode::Php, Mode::App] {
+        for tls in [None, Some(tls_block(false))] {
+            let s = render(&WebTools::default(), mode, tls, false);
+            let n = if tls.is_some() { 2 } else { 1 };
+            assert_eq!(s.matches("location ^~ /.well-known/ {").count(), n, "{s}");
+            assert_eq!(
+                s.matches(
+                    "        location ~ \"^/[.]well-known/(.*/)?[.]\" {\n            return 404;"
+                )
+                .count(),
+                n
+            );
+            assert_eq!(
+                s.matches("        location ~ [.]php$ {\n            return 404;\n        }\n        try_files $uri =404;").count(),
+                n
+            );
+        }
+    }
+    // HTTP redirected to HTTPS: only the ACME location stays on port 80.
+    let s = render(
+        &WebTools::default(),
+        Mode::Php,
+        Some(tls_block(true)),
+        false,
+    );
+    assert_eq!(s.matches("location ^~ /.well-known/ {").count(), 1);
+    let http = s.split("listen 443").next().unwrap_or_default();
+    assert!(http.contains("location ^~ /.well-known/acme-challenge/ {"));
+    assert!(!http.contains("location ^~ /.well-known/ {"));
 }
 
 async fn php_harness() -> Harness {

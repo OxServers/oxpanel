@@ -360,13 +360,31 @@ fn render_site(b: &ServerBlock<'_>, logs: &str) -> Result<String> {
         deny all;
         return 404;
     }}
-
+{WELL_KNOWN}
     location / {{
         try_files {tries};
     }}
 {php}{app}{tools}"
     ))
 }
+
+/// Engine 0.5.0: `/.well-known/` (RFC 8615: `security.txt`, app and payment
+/// links, ...) is served from the document root as static files: never a
+/// script (not even its source), never a dot-file below it. A `^~` prefix,
+/// so neither the dot-file rule nor PHP applies; the ACME location (port
+/// 80) and the web tools' locations below it are longer and win.
+const WELL_KNOWN: &str = "
+    # Well-known files (security.txt, app links, ...): static files only.
+    location ^~ /.well-known/ {
+        location ~ \"^/[.]well-known/(.*/)?[.]\" {
+            return 404;
+        }
+        location ~ [.]php$ {
+            return 404;
+        }
+        try_files $uri =404;
+    }
+";
 
 /// The web tools' server-level lines and locations (none without them).
 fn web_parts(b: &ServerBlock<'_>, php: &str, tries: &str) -> Result<(String, String)> {
