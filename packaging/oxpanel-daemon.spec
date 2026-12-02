@@ -198,6 +198,8 @@ if [ "$1" -eq 0 ] && /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/semodu
   release key (pinned, in an rpm database of its own) and SHA256SUMS.asc
   before installing anything; unsigned packages need --allow-unsigned.
   make sign signs a release bundle; the public key ships in it.
+- install.sh --check writes nothing on the host (no state directory, no
+  log); it used to create /var/lib/oxpanel-installer and the log file.
 * Mon Nov 30 2026 OxPanel contributors - 0.4.0-1
 - Web tools per site: redirects, custom error pages, password-protected
   folders and an IP blocker, all rendered into the site's Nginx server block

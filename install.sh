@@ -1898,8 +1898,13 @@ uninstall_mail() {
 main() {
   parse_args "$@"
   [ "$(id -u)" -eq 0 ] || { echo "ERROR: run as root (sudo ./install.sh)" >&2; exit 1; }
-  mkdir -p "$STATE_DIR"; chmod 0700 "$STATE_DIR"
-  : >>"$LOG"; chmod 0600 "$LOG"
+  if [ "$OPT_CHECK" -eq 1 ]; then
+    # --check changes nothing on the host: no state directory, not even the log.
+    LOG=/dev/null
+  else
+    mkdir -p "$STATE_DIR"; chmod 0700 "$STATE_DIR"
+    : >>"$LOG"; chmod 0600 "$LOG"
+  fi
   load_answers
   # A release bundle that contains the panel installs it (--no-panel: not).
   if [ -z "$OPT_PANEL_RPM" ] && [ "$OPT_NO_PANEL" != yes ] && [ "$OPT_UNINSTALL" -ne 1 ]; then
@@ -1912,7 +1917,7 @@ main() {
   if [ "$OPT_YES" -ne 1 ] && [ -t 0 ] && [ -t 1 ]; then INTERACTIVE=1; fi
   FLAG_DIR="$(mktemp -d)"; CHANGE_FILE="$FLAG_DIR/changes"; WARN_FILE="$FLAG_DIR/warnings"; : >"$CHANGE_FILE"; : >"$WARN_FILE"
   trap 'rm -rf "$FLAG_DIR"' EXIT
-  say "OxPanel installer $INSTALLER_VERSION ($(date -u +%FT%TZ)); log: $LOG"
+  say "OxPanel installer $INSTALLER_VERSION ($(date -u +%FT%TZ)); log: $([ "$OPT_CHECK" -eq 1 ] && echo "none (--check writes nothing)" || echo "$LOG")"
   test_key_banner
 
   if [ "$OPT_UNINSTALL" -eq 1 ]; then do_uninstall; exit 0; fi
