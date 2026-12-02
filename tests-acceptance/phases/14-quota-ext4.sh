@@ -132,6 +132,10 @@ if id upgq >/dev/null 2>&1; then
   check "and enforces it" bash -c 'out="$(setpriv --reuid=upgq --regid=upgq --clear-groups -- dd if=/dev/zero of=/home/upgq/big bs=1M count=20 2>&1)"; test $? -ne 0 && grep -q "Disk quota exceeded" <<<"$out"'
   rm -f /home/upgq/big
   check "its other limits are as they were" bash -c 'oxpanel-ctl tenant get upgq | grep -q "memory_max=268435456"'
+  # Gone again before phase 20, whose suite counts the host's tenants.
+  UQ="$(id -u upgq)"
+  check "delete upgq" ctl_ok '^deleted=true' oxpanel-ctl tenant delete upgq --remove-home
+  check "its uid has no limit left in the kernel" bash -c '! xfs_quota -f -x -c "report -u -n -N -b -i -L $1 -U $1" / | grep -qE "^#$1 +[0-9]+ +[1-9]"' _ "$UQ"
 fi
 
 check "reconcile is clean" grep -q '^drifts=0$' <(oxpanel-ctl host reconcile)
