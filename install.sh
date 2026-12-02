@@ -1276,7 +1276,7 @@ stage_quota_ext4() { # <mount point> <mount options>
     # A remount of a mounted, in-use file system: the files and processes stay as they are.
     if ! run mount -o remount "$target"; then
       if [ "$edited" = 1 ]; then cp -p "$STATE_DIR/fstab.before-quota" /etc/fstab; quiet systemctl daemon-reload || true; fi
-      die "remounting $target with the quota option failed; /etc/fstab is as it was before this run. Nothing else was changed (HANDBOOK 9.1)"
+      die "remounting $target with the quota option failed; /etc/fstab is as it was before this run, and nothing else was changed (apart from installing the package quota). HANDBOOK 9.1"
     fi
     ext4_quota_option "$(findmnt -no OPTIONS "$target")" || die "$target was remounted but the kernel does not show the quota option (findmnt -no OPTIONS $target)"
     changed "$target remounted with user quotas (live: nothing was stopped or unmounted)"
