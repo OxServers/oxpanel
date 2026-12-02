@@ -118,6 +118,7 @@ mod db_browser;
 mod dns;
 mod mail;
 mod web;
+mod web_folders;
 
 #[derive(Subcommand, Debug)]
 enum SftpCmd {

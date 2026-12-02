@@ -168,7 +168,7 @@ impl VHostService {
 
         let path = nginx::conf_path(&cfg.nginx_conf_dir, &domain);
         // Not part of the request (SetPhpSettings, the web tools' RPCs): kept.
-        let (php_settings, web) = existing.as_ref().map(kept).unwrap_or_default();
+        let (php_settings, web) = kept(existing.as_ref());
         let rec = VHostRecord {
             version: RECORD_VERSION,
             domain: domain.to_string(),
@@ -794,8 +794,18 @@ async fn dns_follows(
 }
 
 /// What `configure` keeps of an existing site: the settings other RPCs own.
-fn kept(e: &VHostRecord) -> (crate::php_settings::PhpSettings, crate::webtools::WebTools) {
-    (e.php_settings.clone(), e.web.clone())
+/// What an existing site keeps; a new site starts with scripts off in
+/// WordPress upload folders (engine 0.5.0).
+fn kept(e: Option<&VHostRecord>) -> (crate::php_settings::PhpSettings, crate::webtools::WebTools) {
+    e.map_or_else(
+        || {
+            (
+                crate::php_settings::PhpSettings::default(),
+                crate::webtools::WebTools::new_site(),
+            )
+        },
+        |e| (e.php_settings.clone(), e.web.clone()),
+    )
 }
 
 /// Validate, de-duplicate and sort the aliases of `domain`.

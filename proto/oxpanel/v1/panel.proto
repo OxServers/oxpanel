@@ -422,6 +422,23 @@ service OxPanelEngine {
   rpc ResetAppAdminPassword(ResetAppAdminPasswordRequest) returns (ResetAppAdminPasswordResponse);
   // Automatic updates of the application (core, plugins, themes). `vhost`.
   rpc SetAppAutoUpdates(SetAppAutoUpdatesRequest) returns (AppInstallation);
+
+  // --- Site fixes (engine 0.5.0): folders where scripts never run, blocked
+  // paths, application folders. Per site, like the web tools (same scopes,
+  // same refusal codes, same "every change rewrites the site's Nginx file").
+  // See docs/superpowers/specs/2026-12-02-site-fixes-panel-contract.md.
+  // The WordPress-uploads switch and the script-free folders. `read`.
+  rpc GetScriptFreeFolders(GetScriptFreeFoldersRequest) returns (ScriptFreeFolders);
+  // Replace both (send the whole list). `vhost`.
+  rpc SetScriptFreeFolders(SetScriptFreeFoldersRequest) returns (ScriptFreeFolders);
+  // Folders and files nobody may fetch (403). `read`.
+  rpc GetBlockedPaths(GetBlockedPathsRequest) returns (BlockedPaths);
+  // Replace the list. `vhost`.
+  rpc SetBlockedPaths(SetBlockedPathsRequest) returns (BlockedPaths);
+  // Folders with a front controller of their own (`<folder>/index.php`). `read`.
+  rpc GetAppFolders(GetAppFoldersRequest) returns (AppFolders);
+  // Replace the list. `vhost`.
+  rpc SetAppFolders(SetAppFoldersRequest) returns (AppFolders);
 }
 
 // Per-tenant resource limits, applied through systemd (cgroups v2).
@@ -583,6 +600,13 @@ message VirtualHost {
   uint32 error_page_count = 17;
   uint32 protected_folder_count = 18;
   uint32 ip_block_count = 19;
+  // Site fixes (engine 0.5.0): `*.php` never runs below any
+  // `wp-content/uploads/` (GetScriptFreeFolders), and how many script-free
+  // folders, blocked paths and application folders the site has.
+  bool wordpress_uploads_no_scripts = 20;
+  uint32 script_free_folder_count = 21;
+  uint32 blocked_path_count = 22;
+  uint32 app_folder_count = 23;
 }
 
 enum AppRuntime {
@@ -2920,6 +2944,10 @@ message WebToolLimits {
   uint32 max_error_page_bytes = 5;
   // The status codes a custom error page can be set for.
   repeated uint32 error_page_codes = 6;
+  // Engine 0.5.0.
+  uint32 max_script_free_folders = 7;
+  uint32 max_blocked_paths = 8;
+  uint32 max_app_folders = 9;
 }
 
 enum RedirectKind {
@@ -3343,4 +3371,89 @@ message SetAppAutoUpdatesRequest {
   string tenant = 1;
   string installation_id = 2;
   bool enabled = 3;
+}
+
+// ---- Site fixes (engine 0.5.0) -------------------------------------------------
+
+// A folder of a site: "/" followed by segments of A-Z a-z 0-9 . _ ~ -
+// (no "//", no "." or ".." segment), at most 512 bytes and 32 segments;
+// never "/" itself, never at or below /.well-known/acme-challenge or
+// /.oxpanel-error-pages. Stored without a trailing slash.
+message WebFolder {
+  string path = 1;
+  // Free text (at most 200 characters); never rendered.
+  string note = 2;
+}
+
+message GetScriptFreeFoldersRequest {
+  string domain = 1;
+}
+
+message SetScriptFreeFoldersRequest {
+  string domain = 1;
+  // `*.php` below any `wp-content/uploads/` of the site (at the document
+  // root or in a folder) answers 403 and is never run. On for sites created
+  // from engine 0.5.0 on, and set by the one-click WordPress installer.
+  bool wordpress_uploads = 2;
+  // The complete list: `*.php` below each of these folders answers 403.
+  repeated WebFolder folders = 3;
+}
+
+message ScriptFreeFolders {
+  string domain = 1;
+  bool wordpress_uploads = 2;
+  repeated WebFolder folders = 3;
+  uint32 max_folders = 4;
+  bool changed = 5;
+}
+
+enum BlockedPathKind {
+  BLOCKED_PATH_KIND_UNSPECIFIED = 0;
+  // The folder and everything below it.
+  BLOCKED_PATH_KIND_FOLDER = 1;
+  // Exactly this path (no trailing slash).
+  BLOCKED_PATH_KIND_FILE = 2;
+}
+
+message BlockedPath {
+  string path = 1;
+  BlockedPathKind kind = 2;
+  // Free text (at most 200 characters); never rendered.
+  string note = 3;
+}
+
+message GetBlockedPathsRequest {
+  string domain = 1;
+}
+
+message SetBlockedPathsRequest {
+  string domain = 1;
+  // The complete new list (empty: nothing blocked).
+  repeated BlockedPath entries = 2;
+}
+
+message BlockedPaths {
+  string domain = 1;
+  repeated BlockedPath entries = 2;
+  uint32 max_entries = 3;
+  bool changed = 4;
+}
+
+message GetAppFoldersRequest {
+  string domain = 1;
+}
+
+message SetAppFoldersRequest {
+  string domain = 1;
+  // The complete list. A request below a folder that is not a file goes to
+  // `<folder>/index.php` (PHP sites; ignored while PHP is off). No segment
+  // may start with ".".
+  repeated WebFolder folders = 2;
+}
+
+message AppFolders {
+  string domain = 1;
+  repeated WebFolder folders = 2;
+  uint32 max_folders = 3;
+  bool changed = 4;
 }

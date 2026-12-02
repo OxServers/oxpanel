@@ -419,6 +419,9 @@ impl AppService {
         }
         self.tenant(&req.tenant, true)?;
         let site = self.php_site(&req.tenant, &req.domain)?;
+        // The site must be able to take the application's front controller
+        // (finished at the end of the job): refused before anything exists.
+        crate::webtools::folders::for_installed_app(&site.web, &req.path.url_path())?;
         let dir = req.path.under(&site.document_root)?;
         self.check_overlap(&req, &dir)?;
         let create_dir = self.check_target(&req.tenant, &dir, &req.path).await?;
@@ -898,6 +901,20 @@ impl AppService {
         }
         self.store.delete_installation(&iid)?;
         info!(tenant = %t.username, installation = %iid, trash = %trash, "app installation removed");
+        // Its folder's front controller goes too (best effort: the
+        // installation is gone; a folder left over only sends requests below
+        // it to a missing index.php).
+        if let Ok(domain) = Domain::parse(&rec.domain) {
+            let web = crate::webtools::WebToolsService::new(self.ctx.clone());
+            let url_path = if rec.path.is_empty() {
+                String::new()
+            } else {
+                format!("/{}", rec.path)
+            };
+            if let Err(e) = web.app_removed(&domain, &url_path).await {
+                warn!(tenant = %t.username, installation = %iid, error = %e, "could not remove the application folder of a removed installation");
+            }
+        }
         Ok((true, trash))
     }
 

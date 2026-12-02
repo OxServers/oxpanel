@@ -209,6 +209,13 @@ fn scope_table() -> BTreeMap<&'static str, Scope> {
         ("RemoveAppInstallation", Scope::VHost),
         ("ResetAppAdminPassword", Scope::VHost),
         ("SetAppAutoUpdates", Scope::VHost),
+        // --- Site fixes (engine 0.5.0): like the web tools.
+        ("GetScriptFreeFolders", Scope::Read),
+        ("SetScriptFreeFolders", Scope::VHost),
+        ("GetBlockedPaths", Scope::Read),
+        ("SetBlockedPaths", Scope::VHost),
+        ("GetAppFolders", Scope::Read),
+        ("SetAppFolders", Scope::VHost),
     ]
     .into_iter()
     .collect()
