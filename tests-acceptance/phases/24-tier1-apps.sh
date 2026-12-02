@@ -129,11 +129,22 @@ fi
 check "no apps drift" bash -c '! oxpanel-ctl host reconcile | grep -q APP_'
 
 # --- one real download from wordpress.org (optional) --------------------------
+REAL=skip
 if curl -sSf -o /dev/null --max-time 20 https://wordpress.org/latest.tar.gz.sha1; then
   use_source ""
   check "the source is wordpress.org again" ctl_ok 'source=https://wordpress.org/latest.tar.gz$' oxpanel-ctl apps catalog
   out="$(app_install wpacc wpacc.test real "Real WordPress")"
   echo "$out" | sed 's/^admin_password=.*/admin_password=<hidden>/'
+  REAL=run
+  # The checksum file answered but the release itself did not come through
+  # (a transfer that broke off): the internet, not the engine. The job rolled
+  # itself back; the fixture covered the installer path.
+  if grep -q 'code=download_failed' <<<"$out"; then REAL=broken; fi
+fi
+if [ "$REAL" = broken ]; then
+  info "SKIP real WordPress: its download broke off ($(sed -n 's/^message=//p' <<<"$out"))"
+  check "the broken download left nothing" bash -c 'test ! -e /home/wpacc/public_html/real/wp-config.php'
+elif [ "$REAL" = run ]; then
   check "real WordPress downloaded, verified and installed" grep -q ' state=succeeded ' <<<"$out"
   check "its version is read from its files" grep -qE '^installation=[^ ]+ version=[0-9]+\.[0-9]' <<<"$out"
   eventually "its front page answers 200" 30 1 bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: wpacc.test" http://127.0.0.1/real/)" = 200'
