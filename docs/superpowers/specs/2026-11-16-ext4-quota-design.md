@@ -1,6 +1,8 @@
-# Disk limits on ext4 homes — design note (not implemented)
+# Disk limits on ext4 homes — design note
 
-Date: 2026-11-16. Status: **assessed, not implemented** in engine 0.3.2.
+Date: 2026-11-16. Status: **implemented in engine 0.5.0** (2026-12-02); see
+"As built" at the end for where the build deviates from this note and why.
+The rest of the note is kept as it was written.
 Written in the usability release (item 8) because real hosts — the owner's
 test VPS among them — have their homes on ext4, where `GetHostInfo` reports
 `disk_quota=false` and every tenant disk limit is refused.
@@ -155,3 +157,84 @@ traceability) half a day.
 
 Group quotas, project quotas, per-directory limits, quotas for databases
 (MariaDB data lives outside the homes), Btrfs or other file systems.
+
+## As built (engine 0.5.0, 2026-12-02)
+
+Everything below was found on a real AlmaLinux 9.8 VM whose **root file
+system is ext4, holds `/home` and is in use** (the acceptance rig's
+`ROOTFS=ext4`, phase 05; evidence: the commands and outputs of the
+exploratory run kept in `dist/acceptance/20261202T011818Z/ext4-live-evidence/`
+of the branch's worktree, then the gates' runs).
+
+**The answer to the practical question.** Yes: on an ext4 root in use, user
+quotas are switched on without a reboot, without unmounting and without
+stopping anything. `tune2fs -O quota /dev/vdc` refuses ("The quota feature may
+only be changed when the filesystem is unmounted"), so the `quota` feature is
+out of reach of an installer; journalled quota files work live:
+`usrjquota=aquota.user,jqfmt=vfsv1` in fstab, `mount -o remount /` (the kernel
+shows the options at once), `quotacheck -cum /` (seconds on the VM; phase 14 logs the whole run's time),
+`restorecon /aquota.user`, `quotaon -u /`; a write beyond a limit fails with
+EDQUOT immediately. Downtime: none. Across a clean reboot `quotaon.service`
+switches them on again; across a hard reset (sysrq `b`, no unmount) the
+journal is replayed and the figures equal `du`. Accepted as deviations below.
+
+**Deviations from the note, and why:**
+
+1. **One tool: `xfs_quota -f`, not `setquota`/`repquota`/`quotaon -p`.**
+   `xfs_quota`'s mode for other file systems (`-f`, the kernel's generic quota
+   interface) does `limit`, `report` and `state` on ext4 with exactly the
+   output of XFS (the existing parser, unit tests and FakeSystem apply
+   unchanged), and it is already a dependency. `quotaon -p` cannot be used
+   from the daemon: run in a transient unit it executes as `quota_t`, which may
+   not write to the unit's output file (`denied { write } … init_var_run_t`,
+   dontaudit'ed), so it printed nothing. `setquota`/`repquota` worked but would
+   have meant a second parser for no gain. Availability on ext4 = mount option
+   (mountinfo) + `xfs_quota` and `quotaon` installed + `state -u` reports
+   accounting and enforcement ON.
+2. **`quotaon` must be installed for "available".** Quotas switched on by hand
+   without the `quota` package would be off after the next boot; the engine
+   says so instead of accepting limits that a reboot drops. The RPM now
+   recommends `quota`.
+3. **The SELinux label of `aquota.user` — the step the note got wrong.**
+   `quotacheck` run by root (unconfined) creates the file as `etc_runtime_t`,
+   and it replaces the file (a new inode) on every run. At boot
+   `quotaon.service` runs as `quota_t` and is denied (`denied { quotaon } …
+   tcontext=…etc_runtime_t`): quotas stay off, silently. The note's order
+   (`restorecon` before quotas are on) is right but must be *after every*
+   `quotacheck`. While quotas are on the kernel sets the immutable flag on the
+   file and the flag survives a reboot, so `restorecon` then fails with EPERM:
+   relabelling needs `quotaoff`, `chattr -i`, `restorecon`, `quotaon`. The
+   installer checks the label on every run and repairs it so.
+4. **The boot-time `quotacheck` is skipped (a systemd drop-in), no SELinux
+   rule.** After an unclean shutdown `systemd-quotacheck.service` runs
+   `quotacheck -anug`; on the in-use root it cannot work (it wants to remount
+   read-only) and the stock policy denies `quota_t` `dac_override`; the boot
+   ends "degraded" with an AVC, although the journalled quota is already
+   exact. Widening the stock `quota_t` domain in `oxpanel.cil` would not make
+   the check possible, so the installer writes
+   `systemd-quotacheck.service.d/50-oxpanel-quota.conf` with
+   `ConditionKernelCommandLine=quotacheck.mode=force`: skipped unless the
+   operator asks. Proven: hard reset, then a clean boot ("running"), quotas on,
+   figures equal `du`, zero AVC. **No change to `oxpanel.cil` was needed**: the
+   daemon's tool runs as `bin_t` in a transient unit, as for XFS.
+5. **A quota file the installer did not create is refused** (the note left
+   it open): `quotacheck -cum` overwrites an existing file without asking
+   (observed), so the installer records the files it creates
+   (`/var/lib/oxpanel-installer/quota-files`) and stops, changing nothing,
+   when another one is there.
+6. **The acceptance proof is on the root, not only on a loop file.** The
+   note's loop-file phase (`17b`) became part of phase 17 (a separate ext4
+   file system, journalled and with the `quota` feature, a writer kept busy
+   during the switch, a foreign quota file refused, a wrong label repaired);
+   the root case is the new `ROOTFS=ext4` variant (phase 05 makes the root
+   ext4, phase 14 switches quotas on and drives limits through SFTP, PHP and
+   the file manager, phase 60 reboots).
+7. **Boot-time AVCs are counted from the kernel log too.** Denials before
+   auditd starts (the `quotaon.service` one above) are not in the audit log
+   that `avc_count` reads; phases 14 and 60 (ext4) also check `journalctl -k`.
+
+**Not proven here:** the owner's real VPS (left to the owner, as planned);
+hosts where `/home` is a systemd `.mount` unit without an fstab line (the
+installer refuses and the handbook shows the manual steps); very large file
+systems (the one-time `quotacheck` reads every directory once; the VM's
+root holds about 30 000 files); ext4 on LVM or with other mount options than `defaults`.

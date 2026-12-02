@@ -93,6 +93,18 @@
   sh tests-integration/run-inside.sh an SFTP upload beyond the limit fails with a quota error
   sh tests-acceptance/phases/15-quota-post.sh the file system holding /home enforces user quotas
   sh tests-acceptance/phases/60-reboot-post.sh bootb's disk limit is enforced after reboot
+  unit quota ext4_needs_the_option_the_tools_and_quotas_switched_on
+  unit quota ext4_limits_are_set_and_read_with_the_foreign_mode
+  unit quota the_quota_state_is_read_from_the_user_block_only
+  unit system mountinfo_tells_whether_user_quotas_are_asked_for
+  sh tests-acceptance/phases/14-quota-ext4.sh writing 25 MiB as the account fails with EDQUOT
+  sh tests-acceptance/phases/14-quota-ext4.sh an SFTP upload beyond the limit fails with a quota error
+  sh tests-acceptance/phases/14-quota-ext4.sh PHP cannot write past the limit
+  sh tests-acceptance/phases/14-quota-ext4.sh a file-manager upload beyond the limit fails
+  sh tests-acceptance/phases/14-quota-ext4.sh the 150th file or so is refused
+  sh tests-acceptance/phases/14-quota-ext4.sh it equals what du counts in the home
+  sh tests-acceptance/phases/14-quota-ext4.sh its uid has no limit left in the kernel
+  sh tests-acceptance/phases/60-reboot-post.sh ext4: quotaon.service switched them on at boot
 [Tenant accounts] Reserved names
   unit tenant reserved_and_malformed_names_never_reach_the_os
   unit validate username_rejects_dangerous_names
@@ -470,6 +482,7 @@
   unit host reports_sftp_drift_and_orphans
   unit host reports_password_drift_both_ways
   unit host reports_disk_quota_drift
+  unit host reports_disk_quota_drift_on_ext4
   sh tests-integration/run-inside.sh a password set behind OxPanel's back is drift
   sh tests-integration/run-inside.sh a recorded password that vanished is drift
 [SFTP access] SELinux
@@ -997,7 +1010,14 @@
   sh tests-acceptance/phases/18-mail.sh IMAP password guessing gets the address banned (dovecot jail)
   sh tests-acceptance/phases/18-mail.sh SMTP AUTH guessing on submission gets it banned too (postfix-sasl jail)
   sh tests-acceptance/phases/18-mail.sh after the unban, IMAPS works from it again
-[Operations] Disk-quota boot setting
+[Operations] Disk quotas switched on
+  sh tests-acceptance/phases/14-quota-ext4.sh install.sh --quota on the in-use ext4 root finished
+  sh tests-acceptance/phases/14-quota-ext4.sh the writer in /home never stopped (nothing was unmounted)
+  sh tests-acceptance/phases/14-quota-ext4.sh a second installer run changes nothing
+  sh tests-acceptance/phases/17-installer-options.sh the fstab line gained the journalled quota options
+  sh tests-acceptance/phases/17-installer-options.sh a wrong label is repaired
+  sh tests-acceptance/phases/17-installer-options.sh a quota file OxPanel did not create is refused, not overwritten
+  sh tests-acceptance/phases/17-installer-options.sh the fstab line gained only usrquota, and no quota file was made
   sh tests-acceptance/phases/15-quota-pre.sh install.sh printed exactly what remains
   sh tests-acceptance/phases/15-quota-post.sh install.sh notices that quotas are active
   sh tests-acceptance/phases/15-quota-post.sh install.sh no longer asks for a reboot

@@ -1,6 +1,6 @@
 # OxPanel engine handbook
 
-Installation, configuration and operation of `oxpanel-daemon` v0.4.0 on
+Installation, configuration and operation of `oxpanel-daemon` v0.5.0 on
 AlmaLinux 9. Every command in this handbook has been run as written; where a
 step is only verifiable on a real host (SELinux, `PrivateNetwork`) that is said.
 
@@ -57,7 +57,7 @@ not touch an account, unit or Nginx file it has no record for.
 | Network | None for the daemon: the API is a local UNIX socket and the daemon has no network access at all under its unit. Only the ACME client (`oxpanel-acme`, run in a transient unit) connects out, to the certificate authority over HTTPS. |
 | Ports | Nginx on 80, and on 443 for sites with a certificate. OxPanel does not manage the firewall: open both (`sudo firewall-cmd --permanent --add-service=http --add-service=https && sudo firewall-cmd --reload`). ACME HTTP-01 validation needs port 80 reachable from the internet. |
 | SFTP (optional) | `openssh-server` with the stock `/etc/ssh/sshd_config`, which includes `/etc/ssh/sshd_config.d/*.conf` (the AlmaLinux default). OxPanel adds one drop-in there and never edits `sshd_config`. Without sshd, `host info` shows `sftp=false` and adding a key is refused. |
-| Disk quotas (optional) | Tenant homes on **XFS mounted with user quotas** (`uquota`), and `xfsprogs`. This is a mount option the operator sets once (§9.1); without it `host info` shows `disk_quota=false` and a disk limit is refused with the change to make. |
+| Disk quotas (optional) | Tenant homes on **XFS mounted with user quotas** (`uquota`, needs a reboot) or on **ext4 with user quotas switched on** (no reboot), and `xfsprogs` (ext4 also the package `quota`). The operator switches them on once (§9.1, or `install.sh --quota`); without them `host info` shows `disk_quota=false` and a disk limit is refused with the change to make. |
 | Databases (optional) | `mariadb-server` 10.4 or newer (AlmaLinux 9 ships 10.5) and, for PHP sites, `php-mysqlnd`. Not installed by the RPM: the installer does it (§3.0), or see §3.5. Without them the database RPCs refuse cleanly. |
 
 ## 3. Installation
@@ -158,7 +158,9 @@ sudo ./install.sh --yes --only mail,firewall --mail --mail-hostname mail.example
 # (which must resolve to this host for its certificate). EPEL must be allowed.
 sudo ./install.sh --yes --only db-browser --db-browser --db-browser-hostname db.example.net --enable-epel
 
-# Disk quotas (homes on XFS only): the boot setting, then a reboot ...
+# Disk quotas, homes on ext4: switched on at once, while the host runs (no reboot).
+sudo ./install.sh --yes --only quota --quota
+# Disk quotas, homes on XFS: the boot setting, then a reboot ...
 sudo ./install.sh --yes --only quota --quota --reboot
 # ... and after the reboot, the same stage finds them active and finishes.
 sudo ./install.sh --yes --only quota --quota
@@ -201,10 +203,23 @@ address you administer the host from with `--ignore-ip 203.0.113.5,198.51.100.0/
 address on the list is never banned, so keep it short. To lift a ban: `fail2ban-client
 set sshd unbanip ADDRESS`; to look: `fail2ban-client status sshd`.
 
-**Disk quotas and the reboot (optional).** Per-customer disk limits need XFS user
-quotas on the file system that holds the homes (§9.1). XFS turns them on only at
-mount time, so the installer must change the boot configuration and a reboot is
-unavoidable. It detects which case applies: on the default layout (`/home` on the
+**Disk quotas (optional).** Per-customer disk limits need user quotas on the file
+system that holds the homes (§9.1): XFS or ext4. The installer looks at which it is.
+
+*ext4* (the usual single-disk VPS: `/home` on an ext4 root file system): the
+quotas are switched on during the run, on the mounted file system, without a
+reboot and without stopping anything. The installer installs the package
+`quota`, adds `usrjquota=aquota.user,jqfmt=vfsv1` to the file system's line in
+`/etc/fstab` (a copy is kept as `/etc/fstab.oxpanel-installer.bak`), remounts it,
+counts once what every user owns (`quotacheck`, which reads the whole file system
+while it stays in use), gives the quota file its SELinux label and switches quotas
+on (`quotaon`); every boot switches them on again. It records
+`reboot_required=no` and checks `disk_quota=true` through the engine. It refuses,
+and changes nothing, when the file system has no `/etc/fstab` line or when a quota
+file it did not create is already there (§9.1).
+
+*XFS*: XFS turns quotas on only at mount time, so the installer must change the
+boot configuration and a reboot is unavoidable. It detects which case applies: on the default layout (`/home` on the
 root file system) it runs `grubby --update-kernel=ALL --args=rootflags=uquota`; when
 the homes are on a file system of their own it adds `uquota` to that file system's
 `/etc/fstab` line (a copy is kept as `/etc/fstab.oxpanel-installer.bak`). Nothing is
@@ -220,7 +235,7 @@ What remains: a reboot, so that disk quotas take effect. Everything else is inst
 
 After the reboot run the same command again: it notices that quotas are active,
 confirms `disk_quota=true` through the engine and finishes. On a host whose homes
-are not on XFS it says so and changes nothing.
+are on neither XFS nor ext4 it says so and changes nothing.
 
 **Installing the panel (optional).** The panel (web interface and panel API) is a
 separate, proprietary product with its own RPM, `oxpanel-panel`. A release bundle
@@ -968,7 +983,7 @@ needs to confirm a site is live, poll it.
 | `/etc/systemd/system/var-lib-oxpanel-sftp-<name>-home-<name>.mount` | `root 0644` | that bind mount (enabled, so it returns after a reboot) |
 | group `oxpanel-tenants` | | every tenant account is a member; grants no file access |
 | group `oxpanel-sftp-password` | | tenants with an SFTP password; the password itself only as the hash in `/etc/shadow` (the record has a flag) |
-| XFS user quota of the tenant's uid | | the disk and inode limit (`xfs_quota -x -c 'report -u -n -b -i' /`) |
+| user quota of the tenant's uid (XFS or ext4) | | the disk and inode limit (`xfs_quota -x -c 'report -u -n -b -i' /`; on ext4 `xfs_quota -f -x …`) |
 | `/var/lib/oxpanel/databases/<name>.json` | `root 0600` | database record: tenant, engine, `state`, created time |
 | `/var/lib/oxpanel/db-users/<name>.json` | `root 0600` | database-user record: tenant, engine, connection limit, granted databases, `state`. **No password and no hash** |
 | MariaDB | | databases `<tenant>_<suffix>` (utf8mb4) and accounts `'<tenant>_<suffix>'@'localhost'`; data lives in `/var/lib/mysql`, which OxPanel's backups of `/var/lib/oxpanel` do not include |
@@ -1277,10 +1292,22 @@ failures, your own included. Watch `journalctl -u sshd` for
 
 ### 9.1 Disk quotas: preparing the host
 
-Disk limits are XFS user quotas on the file system that holds `/home`. XFS
-decides at mount time whether quotas are enforced, so this is a one-time host
-change that the installer makes only when asked (`--quota`, §3.0) and the daemon never makes. By hand, on the AlmaLinux default layout
-`/home` is on the root file system, which needs a kernel argument:
+Disk limits are user quotas on the file system that holds `/home`, on XFS or
+on ext4. Switching them on is a one-time host change that the installer makes
+only when asked (`--quota`, §3.0) and the daemon never makes. What it takes
+depends on the file system (`findmnt -no FSTYPE -T /home`):
+
+| | XFS | ext4 |
+|---|---|---|
+| What is changed | the kernel argument `rootflags=uquota` (homes on the root file system) or `uquota` in `/etc/fstab` | `usrjquota=aquota.user,jqfmt=vfsv1` in `/etc/fstab`, a quota file `aquota.user` at the top of the file system |
+| Reboot | **needed** (for a file system of its own: or unmount and mount it) | **not needed**, also when the homes are on the root file system in use |
+| Downtime | the reboot | none: nothing is stopped or unmounted |
+| At every boot | the mount option | `quotaon.service` switches quotas on again |
+| Tools | `xfsprogs` | `xfsprogs` (the engine uses `xfs_quota -f`) and `quota` |
+
+**XFS.** XFS decides at mount time whether quotas are enforced. By hand, on
+the AlmaLinux default layout `/home` is on the root file system, which needs a
+kernel argument:
 
 ```sh
 findmnt -no FSTYPE,OPTIONS -T /home     # xfs …,usrquota → already done
@@ -1291,13 +1318,75 @@ grubby --update-kernel=ALL --args=rootflags=uquota
 Then reboot. With `/home` on its own XFS file system instead, add `uquota` to
 its options in `/etc/fstab` and remount it (`umount /home && mount /home`,
 with nothing using it) or reboot. Afterwards `findmnt -T /home` shows
-`usrquota`, and `oxpanel-ctl host info` shows `disk_quota=true` (its
-`disk_quota_detail=` line says what was found either way). The limit counts
-everything the tenant's uid owns on that file system, and a write beyond it
-fails with "Disk quota exceeded". `tenant usage` then reports the quota
-system's figure instead of walking the home. If the option is ever lost, the
-kernel stops enforcing the limits and `host reconcile` reports every tenant
-with a disk limit (`DISK_QUOTA_DRIFT`).
+`usrquota`.
+
+**ext4.** ext4 keeps the figures in a quota file that the journal keeps
+consistent across a crash ("journalled quota"). All of it works on a mounted
+file system — the root file system of a running single-disk VPS included — so
+nothing has to be stopped, unmounted or rebooted. `install.sh --quota` does
+exactly this, with checks between the steps; by hand, for homes on the root
+file system (for a file system of its own, use its mount point instead of `/`):
+
+```sh
+findmnt -no FSTYPE,OPTIONS -T /home     # ext4 …,usrjquota=aquota.user → see quotaon -p below
+dnf -y install quota xfsprogs
+# Add the options to the line of / in /etc/fstab, keeping a copy:
+cp -p /etc/fstab /etc/fstab.bak
+awk '$1!~/^#/ && $2=="/" && $3=="ext4" { $4=$4",usrjquota=aquota.user,jqfmt=vfsv1" } {print}' /etc/fstab.bak > /etc/fstab
+systemctl daemon-reload
+mount -o remount /                     # live: files stay open, processes keep running
+quotacheck -cum /                      # counts what every user owns (reads the whole file system once)
+restorecon /aquota.user                # AFTER quotacheck: it must be quota_db_t, see below
+quotaon -u /
+quotaon -p -u /                        # "user quota on / (/dev/…) is on"
+```
+
+`quotacheck` and `quotaon` print a warning that external quota files on ext4
+are deprecated in favour of the ext4 `quota` feature; it is a recommendation,
+not an error. That feature can only be switched on with the file system
+**unmounted** (`tune2fs -O quota` refuses otherwise), which for a root file
+system means a rescue boot, so the installer never does it. Where you already
+have it (`tune2fs -l <device> | grep features` lists `quota`), the installer
+adds only `usrquota` to `/etc/fstab`, creates no quota file and needs no
+`quotacheck`; the engine works with both.
+
+Three things the installer takes care of, and anyone doing it by hand must too:
+
+- **The label of `aquota.user`.** `quotacheck` writes a new file each time,
+  labelled after the directory; it must be `quota_db_t` (`restorecon` after
+  every `quotacheck`), or at the next boot SELinux denies `quotaon.service` and
+  the quotas stay **off**. While quotas are on, the kernel marks the file
+  immutable (`lsattr` shows `i`), and the mark outlives a reboot: to relabel,
+  `quotaoff -u /`, `chattr -i /aquota.user`, `restorecon /aquota.user`,
+  `quotaon -u /`. (`install.sh --quota` checks the label on every run and does
+  this when it is wrong.)
+- **The boot-time quotacheck.** After an unclean shutdown systemd's
+  `systemd-quotacheck.service` would run `quotacheck` on every file system with
+  quota options. Journalled quotas do not need it (proven on the acceptance VM:
+  after a hard reset the figures equal `du`), and on a root file system in use
+  it cannot work (it remounts read-only, and SELinux denies it) — the boot would
+  end "degraded". The installer adds
+  `/etc/systemd/system/systemd-quotacheck.service.d/50-oxpanel-quota.conf`, which
+  skips it unless the kernel command line says `quotacheck.mode=force`.
+- **A quota file that is already there.** Another tool may keep its limits in
+  `aquota.user`; `quotacheck -c` would overwrite it. The installer refuses to
+  continue (and changes nothing) when it finds one it did not create.
+
+`quotacheck` counts while files change, so the first figures of files written
+during those seconds may be a little off; from then on the kernel keeps them
+exact. On a large file system the count takes as long as reading every
+directory once.
+
+**Either file system.** Afterwards `oxpanel-ctl host info` shows
+`disk_quota=true` (its `disk_quota_detail=` line says what was found either
+way, and on ext4 whether quotas are switched on). The limit counts everything
+the tenant's uid owns on that file system, and a write beyond it fails with
+"Disk quota exceeded". `tenant usage` then reports the quota system's figure
+instead of walking the home. If quotas are ever off (the XFS option lost, an
+ext4 boot where `quotaon.service` failed), the kernel stops enforcing the
+limits, `host info` says so, and `host reconcile` reports every tenant with a
+disk limit (`DISK_QUOTA_DRIFT`); on ext4 run `install.sh --quota` again, which
+recounts (the figures went stale while quotas were off) and switches them on.
 
 ### 9.2 DNS hosting: this host as the name server of its customers' domains
 
@@ -1987,7 +2076,7 @@ listed with `--found` and never touched.
 | `openssl s_client -servername <unknown>` fails the handshake | Intended: the 443 catch-all rejects names no site with a certificate owns, so no tenant's certificate is ever shown for them. |
 | `curl http://<ip>/` closes the connection | Intended: the catch-all `default_server` returns 444 for hosts no tenant owns. |
 | `stat /home/<t>` shows `0710` | Expected with the ACL; `getfacl` shows `group::---` and `other::---`. |
-| `FailedPrecondition: disk quotas are not available: …` | The file system holding `/home` does not enforce user quotas; the message says what to change (§9.1). |
+| `FailedPrecondition: disk quotas are not available: …` | The file system holding `/home` does not enforce user quotas; the message says what to change (§9.1). On ext4 after a reboot ("not switched on"): `systemctl status quotaon.service` and `ls -Z /aquota.user` (it must be `quota_db_t`); `install.sh --quota` repairs both. |
 | `FailedPrecondition: SFTP is not available on this host: …` | sshd is missing, rejected the drop-in, or would not apply it (e.g. `sshd_config` has no `Include /etc/ssh/sshd_config.d/*.conf`); the message says which. |
 | SFTP login fails with "Permission denied (publickey)" | Wrong key, tenant suspended (no keys file), or the key was removed. `journalctl -u sshd` shows sshd's reason. |
 | `FailedPrecondition: DNS hosting is not available on this host: …` | The message names what is missing: `OXPANEL_DNS=true` and its settings (§9.2), `dnf install bind`, or `dnf install publicsuffix-list`. |
@@ -2032,6 +2121,8 @@ workstation; you only need `/dev/kvm` to be readable — and drives it over SSH.
 | `INSTALL=installer` | | Builds the release (`make dist`), copies `dist/release` into the VM, installs firewalld (a host that has a firewall) and runs `install.sh --yes --quota --no-reboot --fail2ban --enable-epel`; asserts the second run changes nothing; phase 15 reboots and runs the installer again. Default phases add 16 (fail2ban) and 95 (uninstall). |
 | `INSTALL=upgrade` | | Installs the 0.1.0 RPM (built from `OLD_REF`, default `d38bae2`, by `make rpm-old`) by hand, creates tenants and sites, then upgrades with the release's `install.sh` (phase 12). Default phases `10 12 20 30`. |
 | `INSTALL=product` | | The whole product: needs `PANEL_RPM=/path/oxpanel-panel-X.rpm` (built in the panel's repository). Builds the release with the panel in it (`make dist PANEL_RPM=…`) and runs `install.sh --yes --fail2ban --enable-epel --mail --mail-hostname mail.oxacc.test --no-mail-antivirus` on a host with firewalld (email on from the start), keeping the first administrator's one-time password it prints; asserts a second run changes nothing and creates no second administrator. The test host never reaches out: a unit drop-in sets `OXPANEL_MAIL_PORT25_CHECK=off` and points `OXPANEL_ACME_DIRECTORY_URL` at nothing before the engine first starts, and while phase 25 drives email a firewall rule refuses connections to port 25 of any other host. Default phases `10 25 20 30 60 95`. With `KEEP=1` the panel is also reachable from the workstation at `https://127.0.0.1:8443/` and the VM's port 443 at `127.0.0.1:8444` (a browser, or the panel's Playwright suites with `make ui-e2e-host`). |
+| `ROOTFS=ext4` | `xfs` | Before anything is installed, phase 05 makes the VM's root an ext4 file system holding `/home` (the cloud image's XFS root copied, labels and all, to a second disk, which becomes the root at a reboot): the commonest VPS layout. Default phases `05 10 14 20 30 60 95` (`INSTALL=installer`), `05 10 12 14 20 30 60` (`INSTALL=upgrade`). |
+| `OLD_REF=v0.4.0` | `v0.2.0` | `INSTALL=upgrade`: the release the old RPM (and its installer) is built from. |
 | `GIT_REF=<branch or sha>` | current branch | Which commit the git install checks out. CI passes the pushed SHA. |
 | `PHASES="10 15 20 24 30 40 50 60 70 80 90"` | all | Subset of phases (below). |
 | `KEEP=1` | | Leave the VM running afterwards; the report prints the `ssh` line (`make acceptance-destroy` removes it). |
@@ -2039,8 +2130,10 @@ workstation; you only need `/dev/kvm` to be readable — and drives it over SSH.
 | `CONTINUE=1` | | Run remaining phases after a failure. |
 | `TARGET=user@host` | | Use a machine you provide instead of a VM (`TARGET_KEY=path` for the key). Phases 15/60/70/80/90 reboot it, create accounts and attack them, so this needs `I_UNDERSTAND=1`. |
 
-Phases: **10** install (`dnf install` of the RPM or the handbook's source install; MariaDB set up as in §3.5; services start; `--check-config`) ·
+Phases: **05** (`ROOTFS=ext4`) the root file system becomes ext4, then a reboot onto it ·
+**10** install (`dnf install` of the RPM or the handbook's source install; MariaDB set up as in §3.5; services start; `--check-config`) ·
 **12** (upgrade mode) upgrade 0.1.0 to the current release with `install.sh`: tenants, sites and limits survive, and the new features (SFTP, databases and their trash, backups, the file manager, deleting the tenant in one step) work on the pre-existing tenant ·
+**14** (`ROOTFS=ext4`) disk limits on the ext4 root in use: `install.sh --quota` switches quotas on while a process keeps writing in `/home`, with no reboot (or, after `install.sh --yes --quota` in phase 10, checks what it did); the fstab options, the quota file's label, the boot-time quotacheck drop-in; a second run changes nothing; then limits through the engine for files written as the account directly, over SFTP, by PHP and by the file manager, the inode limit, usage equal to `du`, raising, lowering and removing a limit, drift and its repair, deletion, a limit on an account the old engine made (upgrade), zero AVC denials (audit log and kernel log). Phase 60 then checks after the reboot that `quotaon.service` switched them on and the limit holds ·
 **15** host preparation for disk quotas: runs §9.1's block (in installer mode the installer already did it, and is run again after the reboot), reboots, checks the quota option is on ·
 **16** (installer mode) fail2ban: wrong SFTP passwords from one address of a network namespace get it banned, a correct login from another address works, an address on the ignore list is never banned, no AVC denials ·
 **25** (product mode) the panel as a deployed service (unit, `panelapi`, SELinux domain, socket and file modes, Nginx order, firewall, reconcile clean), its transport (HTTPS, HTTP/2, TLS versions, body limits, the proxy secret on the socket), then **the whole product driven through the panel's HTTPS API as a browser does** (`phases/product/drive.py`: cookie, CSRF token, Origin, forced password change, two-factor enrolment; plan, reseller, customer and hosting account; static, PHP and Node.js sites fetched through Nginx; content uploaded over SFTP; certificate upload; the file manager (chunked upload, listing, editor, downloads compared byte for byte and their headers); PHP settings seen by a PHP page; a scheduled task run now; DNS hosting switched on with the installer and a record resolved with `dig`; email (`phases/product/mail.py`: a mail domain whose records appear in the hosted zone, mailboxes with a generated and a chosen password, delivery on port 25 read over IMAPS and POP3S with them, submission on 587 and 465, sending as another mailbox refused, the DKIM signature verified against the key the panel shows, forwarder, catch-all, autoresponder, a plan's mailbox, size and hourly sending limits enforced, an external provider and back, DKIM rotation in one step and in two steps, the deliverability check, the queue as administrator, webmail opened and signed in to with the panel-made password, a suspended account's mail frozen and deferred, another customer refused, mailbox deletion, mail in the backup restored, the account deletion refused with `account_has_mail` and then done in one step leaving nothing behind, and the domain taken up by another account); database used from PHP; backup and restore; suspend and resume; the database trash emptied, then the one-step deletion of the account), and what a tenant's code can reach of the panel (socket, database, secret, key; forged forwarding headers) ·
@@ -2182,6 +2275,18 @@ reloading it) when the filter's worker files change; a host where Rspamd was
 already running when email was switched on (rspamd 4.3.1 keeps its old
 listeners across a reload) loses the loopback ports 11332-11334 at the next
 change, or at once with `sudo systemctl restart rspamd`.
+
+**0.4.0 to 0.5.0** adds disk limits on ext4 (§9.1) and changes nothing on the
+host by itself. A host whose homes are on ext4 reported `disk_quota=false`
+before and still does after the package upgrade: the quotas are switched on
+by `install.sh --quota` (once; live, no reboot), after which every existing
+account can be given a limit with `tenant set-limits` (accounts without a disk
+limit keep none). The package now recommends `quota` (so a plain `dnf`
+upgrade with weak dependencies installs it; nothing runs it until quotas are
+switched on). XFS hosts see no change: the same commands, the same output.
+The acceptance rig proves the upgrade from 0.4.0 on both: `INSTALL=upgrade
+OLD_REF=v0.4.0` (XFS) and with `ROOTFS=ext4` (the old engine on an ext4 root,
+then quotas switched on and a limit given to an account the old engine made).
 
 **Uninstall the engine, keep the tenants:** `sudo ./install.sh --uninstall` (asks first;
 `--yes` to skip the question). It removes the engine package (and the panel package, if
