@@ -110,6 +110,10 @@ bundle panel
 run panel --panel-rpm "$PWD/signing-cases/unsigned/$(ls signing-cases/unsigned | head -1)"; rc=$?
 check "an unsigned --panel-rpm is refused (exit $rc)" bash -c "test $rc != 0 && grep -q 'is not signed' b/panel.log"
 check "and the (signed) engine was not installed first" nothing_installed
+run panel --check --allow-unsigned --panel-rpm "$PWD/signing-cases/unsigned/$(ls signing-cases/unsigned | head -1)"; rc=$?
+check "with --allow-unsigned the decision is per package: the engine's signature is still checked, only the unsigned one is let through with a warning" \
+  bash -c "test $rc = 0 && grep -q 'signature ok: $ENG' b/panel.log && grep -q '^WARNING: .* is NOT signed; it is installed anyway because of --allow-unsigned' b/panel.log && test \$(grep -c 'is NOT signed' b/panel.log) -ge 1"
+check "nothing was installed" nothing_installed
 
 rm -rf b
 phase_end

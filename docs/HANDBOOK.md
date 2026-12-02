@@ -99,7 +99,11 @@ The preflight shows `signature ok: <package> (key 6966 D27B …)` for each packa
   is refused: `ERROR: … is not signed. … Nothing was installed. To install an
   unsigned build you trust, run again with --allow-unsigned.` With
   `--allow-unsigned` (answers file: `allow_unsigned=yes`) it is installed, and each
-  such package is a warning in the final `RESULT:` line.
+  such package is a warning in the final `RESULT:` line. The decision is per
+  package: a signed engine next to an unsigned panel RPM (`--panel-rpm`) is
+  still checked against the release key, and only the panel is let through, with
+  its warning. A release made with `make dist PANEL_RPM=… && make sign` has both
+  packages signed and needs no option.
 - **A package signed by another key, or changed after signing**, is always
   refused (`… FAILED the signature check …`), with or without `--allow-unsigned`.
 - **A replaced `RPM-GPG-KEY-oxpanel`**, or a `SHA256SUMS` that does not match
