@@ -275,7 +275,7 @@ if [ "$INSTALL" = installer ] || [ "$INSTALL" = upgrade ] || [ "$INSTALL" = prod
   vm_ssh 'mkdir -p /root/acc/release'
   vm_scp "$WORK"/dist/release/. /root/acc/release/
 fi
-if [ "$INSTALL" = installer ] && [ -d "$WORK/dist/signing-cases" ]; then
+if { [ "$INSTALL" = installer ] || [ "$INSTALL" = upgrade ]; } && [ -d "$WORK/dist/signing-cases" ]; then
   vm_ssh 'mkdir -p /root/acc/signing-cases'
   vm_scp "$WORK"/dist/signing-cases/. /root/acc/signing-cases/
 fi

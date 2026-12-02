@@ -14,6 +14,7 @@
 #   another key    signs a copy of the engine RPM (a package install.sh must refuse).
 #
 # Output: dist/signing-cases/{unsigned,other}/oxpanel-daemon-*.rpm,
+# dist/signing-cases/unsigned-release/ (the bundle before signing),
 # dist/signing-cases/other-key.asc, dist/signing-cases/test-key.fpr; the last
 # line on stdout is the test key's fingerprint.
 set -euo pipefail
@@ -44,6 +45,9 @@ gpg --batch --armor --export "$FPR" >"$T/test-key.asc"
 
 # Packages for the refusal tests, from the unsigned engine RPM.
 rm -rf "$CASES"; mkdir -p "$CASES/unsigned" "$CASES/other"
+# The bundle exactly as `make dist` left it, before signing: what a server gets
+# when `make sign` was forgotten (phase 12 shows it is refused on an upgrade).
+cp -a "$REL" "$CASES/unsigned-release"
 cp "$ENGINE" "$CASES/unsigned/"
 cp "$ENGINE" "$CASES/other/"
 rpmsign --define "_gpg_name $OTHER" --define "_gpg_path $GNUPGHOME" --addsign "$CASES"/other/*.rpm >/dev/null

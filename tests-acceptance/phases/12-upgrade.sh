@@ -112,6 +112,26 @@ if [ "$OWNER" = 1 ]; then
   check "setup.conf of 0.2.1: no NAME=, no CERT=" bash -c '! grep -Eq "^(NAME|CERT)=" /etc/oxpanel-panel/setup.conf'
 fi
 
+# ---- an unsigned bundle (`make dist` without `make sign`) is refused and changes nothing
+if [ -d signing-cases/unsigned-release ]; then
+  echo "-- the same release unsigned, with the real release key beside it (no test override)"
+  U=signing-cases/unsigned-release
+  check "that bundle has no SHA256SUMS.asc and an unsigned engine" bash -c "test ! -e $U/SHA256SUMS.asc && rpm -qp --nosignature --qf '%{RSAHEADER:pgpsig}' $U/oxpanel-daemon-[0-9]*.rpm | grep -qx '(none)'"
+  rpm -qa | sort > rpms.unsigned-before
+  PID_BEFORE=$(systemctl show -p MainPID --value oxpanel-daemon)
+  sha_state() { find /etc/oxpanel /etc/nginx /etc/yum.repos.d /etc/pki/rpm-gpg -type f -exec sha256sum {} + 2>/dev/null | sort -k2; }
+  sha_state > etc.unsigned-before
+  env -u OXPANEL_TEST_RELEASE_KEY_FPR bash $U/install.sh --yes > upgrade-unsigned.log 2>&1; rc=$?
+  sed 's/^/    /' upgrade-unsigned.log | tail -8
+  check "install.sh refused it (exit $rc)" test "$rc" != 0
+  check "it says the package is not signed and that nothing was installed, and names --allow-unsigned" bash -c 'grep -q "is not signed" upgrade-unsigned.log && grep -q "Nothing was installed" upgrade-unsigned.log && grep -q -- "--allow-unsigned" upgrade-unsigned.log && ! grep -q "^RESULT: ok" upgrade-unsigned.log'
+  check "the old engine is still the one installed ($OLDV)" test "$(rpm -q --qf '%{VERSION}-%{RELEASE}' oxpanel-daemon)" = "$OLDV"
+  check "no package was installed, removed or changed, and no key was imported" diff rpms.unsigned-before <(rpm -qa | sort)
+  check "the old daemon keeps running, not even restarted" bash -c 'daemon_active() { systemctl -q is-active oxpanel-daemon; }; daemon_active && test "$(systemctl show -p MainPID --value oxpanel-daemon)" = "$1"' _ "$PID_BEFORE"
+  check "no file under /etc/oxpanel, /etc/nginx, the repositories or the rpm keys changed" diff etc.unsigned-before <(sha_state)
+  eventually "the sites still answer" 20 1 http_body_is php.upg.test / php-old
+fi
+
 # ---- the upgrade, as the operator would do it
 start=$(date +%s)
 bash release/install.sh --yes > upgrade.log 2>&1; rc=$?
