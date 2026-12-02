@@ -36,6 +36,7 @@ case "$INSTALL" in
       echo "-- quota"; quotaon -pa 2>/dev/null || true; ls -a / /home | grep -i quota || true
       echo "-- repos"; ls -a /etc/yum.repos.d /etc/pki/rpm-gpg
       echo "-- state"; ls -a /etc/oxpanel /var/lib/oxpanel /var/lib/oxpanel-installer 2>&1
+      echo "-- log"; stat -c '%n %s %Y' /var/log/oxpanel-install.log 2>&1
       echo "-- units"; systemctl list-unit-files --no-legend 'oxpanel*' 'nginx*' 'fail2ban*' 'quotaon*' 2>&1
       echo "-- firewall"; firewall-cmd --list-all 2>&1
       echo "-- gpg"; pgrep -a 'gpg|dirmngr|keyboxd' || true
@@ -47,7 +48,7 @@ case "$INSTALL" in
     out="$(bash release/install.sh --check --yes --quota --no-reboot --fail2ban --enable-epel 2>&1)"; echo "$out" | tail -3
     check "--check with every option of the real run is still the preflight only" bash -c 'echo "$1" | grep -q "RESULT: preflight ok"' _ "$out"
     host_state > check-state.after
-    check "nothing was installed or changed by --check (packages, keys, fstab, mounts, quotas, repositories, units, firewall, no gpg process left)" \
+    check "nothing was installed or changed by --check (packages, keys, fstab, mounts, quotas, repositories, state directory, log, units, firewall, no gpg process left)" \
       bash -c 'diff check-state.before check-state.after'
     start=$(date +%s)
     # Unattended, everything optional switched on: that is the widest run the rig can make.
