@@ -3337,6 +3337,10 @@ check "a second one is over the allowance" grep -q 'tasks on the minute' <(oxpan
 check "the allowance cannot drop below what the account has" grep -q 'change or delete them first' <(oxpanel-ctl task minute-limit sfx 0 2>&1 || true)
 check "the tenant shows its allowance" grep -q 'minute_tasks=1' <(oxpanel-ctl task minute-limit sfx 1)
 oxpanel-ctl task delete sfx sched >/dev/null
+echo "-- ACME client leftovers of a previous run"
+setpriv --reuid=oxpanel-acme --regid=oxpanel-acme --clear-groups -- sh -c 'echo left > /var/lib/oxpanel-acme/issued/gone.oxtest.precheck'
+systemctl restart oxpanel-daemon
+check "a pre-check report a previous run left behind is removed at start-up" test ! -e /var/lib/oxpanel-acme/issued/gone.oxtest.precheck
 check "no drift after the fixes" grep -q '^drifts=0$' <(oxpanel-ctl host reconcile)
 check "the site is removed" grep -q '^removed=true' <(oxpanel-ctl vhost remove "$SF")
 oxpanel-ctl tenant delete sfx --remove-home >/dev/null

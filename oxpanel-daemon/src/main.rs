@@ -498,6 +498,10 @@ async fn host_certificates_periodically(ctx: Ctx) {
 /// Bring what the records describe up to date with this version of the
 /// daemon. Failures are logged and left to `Reconcile`; they never stop it.
 async fn converge_at_start(ctx: &Ctx) {
+    // ACME client units of a previous run that nobody waits for any more.
+    if let Err(e) = oxpanel_daemon::acme::collect_leftovers(ctx).await {
+        warn!(error = %e, "could not collect the ACME client units of a previous run");
+    }
     // Files written by an older version are re-rendered from the records.
     match vhost::converge_all(ctx).await {
         Ok(0) => {}
