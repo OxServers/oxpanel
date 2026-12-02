@@ -1202,6 +1202,14 @@ ext4_quota_label() { # <mount point> <quota file>
   case "$(stat -c %C "$qf")" in *:quota_db_t:*) return 0;; esac
   if ext4_quota_on "$target"; then was_on=1; run quotaoff -u "$target" || return 1; fi
   run chattr -i "$qf" || return 1
+  # The stock policy labels /aquota.user and /home/aquota.user; a quota file
+  # elsewhere (a home base mounted at /srv/homes, say) needs a rule of its own,
+  # for exactly that file.
+  if ! matchpathcon -n "$qf" 2>/dev/null | grep -q ':quota_db_t:'; then
+    # shellcheck disable=SC2016 # a sed expression: $ is a literal character here
+    run semanage fcontext -a -t quota_db_t "$(printf '%s' "$qf" | sed 's/[][\\.*^$()+?{}|]/\\&/g')" || return 1
+    changed "SELinux file-context rule: $qf is quota_db_t (semanage fcontext)"
+  fi
   run restorecon "$qf" || return 1
   case "$(stat -c %C "$qf")" in *:quota_db_t:*) ;; *) die "$qf could not be labelled quota_db_t (it is $(stat -c %C "$qf")); quotas would stay off after a reboot";; esac
   if [ "$was_on" = 1 ]; then run quotaon -u "$target" || return 1; fi
@@ -1663,7 +1671,8 @@ do_uninstall() {
   say "    the engine can no longer manage them; scheduled backups, which the engine itself starts, pause until a reinstall;"
   say "    Node.js/Python applications and scheduled tasks need the OxPanel SELinux module, which the package removal took out: reinstall to restore it)"
   say "  - disk quotas: the quota options in /etc/fstab (and rootflags=uquota on XFS); on ext4 the quota file"
-  say "    (aquota.user) and $QUOTACHECK_DROPIN: the customers' limits stay enforced"
+  say "    (aquota.user, and its semanage fcontext rule when it is not at / or /home) and $QUOTACHECK_DROPIN:"
+  say "    the customers' limits stay enforced"
   say "  - nginx, MariaDB, PHP-FPM, Node.js, fail2ban, EPEL, firewall rules: installed packages and settings are yours now"
   say "  - the oxpanel groups and /var/lib/oxpanel-installer, $LOG"
   printf 'result=uninstalled\nfinished=%s\n' "$(date -u +%FT%TZ)" >"$STATE_DIR/status"

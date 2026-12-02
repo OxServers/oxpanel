@@ -1359,7 +1359,10 @@ Three things the installer takes care of, and anyone doing it by hand must too:
   immutable (`lsattr` shows `i`), and the mark outlives a reboot: to relabel,
   `quotaoff -u /`, `chattr -i /aquota.user`, `restorecon /aquota.user`,
   `quotaon -u /`. (`install.sh --quota` checks the label on every run and does
-  this when it is wrong.)
+  this when it is wrong.) The policy labels only `/aquota.user` and
+  `/home/aquota.user`; for a file system mounted elsewhere add a rule first:
+  `semanage fcontext -a -t quota_db_t '/srv/homes/aquota\.user'` (the installer
+  does, for exactly that file).
 - **The boot-time quotacheck.** After an unclean shutdown systemd's
   `systemd-quotacheck.service` would run `quotacheck` on every file system with
   quota options. Journalled quotas do not need it (proven on the acceptance VM:
