@@ -149,7 +149,8 @@ check "they are enforced: a 1 MiB limit for nobody" bash -c 'mkdir -p /mnt/et/nb
 check "the boot-time quotacheck is skipped unless forced" grep -q '^ConditionKernelCommandLine=quotacheck.mode=force' /etc/systemd/system/systemd-quotacheck.service.d/50-oxpanel-quota.conf
 check "a second run changes nothing" bash -c "$INST --quota --home-base /mnt/et --only quota 2>&1 | tee /dev/stderr | grep -q '^RESULT: ok changes=0 '"
 check "and says quotas are active" bash -c "$INST --quota --home-base /mnt/et --only quota 2>&1 | grep -q 'user quotas are active on /mnt/et (ext4)'"
-check "a wrong label is repaired (it would keep quotas off at boot)" bash -c "chattr -i /mnt/et/aquota.user; chcon -t etc_runtime_t /mnt/et/aquota.user && $INST --quota --home-base /mnt/et --only quota 2>&1 | grep -q 'labelled quota_db_t' && stat -c %C /mnt/et/aquota.user | grep -q ':quota_db_t:' && quotaon -p -u /mnt/et | grep -q ' is on$'"
+# While quotas are on the kernel keeps the file immutable: off, relabel wrongly, on again.
+check "a wrong label is repaired (it would keep quotas off at boot)" bash -c "quotaoff -u /mnt/et && chattr -i /mnt/et/aquota.user && chcon -t etc_runtime_t /mnt/et/aquota.user && quotaon -u /mnt/et && $INST --quota --home-base /mnt/et --only quota 2>&1 | grep -q 'labelled quota_db_t' && stat -c %C /mnt/et/aquota.user | grep -q ':quota_db_t:' && quotaon -p -u /mnt/et | grep -q ' is on$'"
 kill "$EBUSY"; wait "$EBUSY" 2>/dev/null; EBUSY=""
 check "the writer never stopped for more than 2 s" bash -c 'awk "NR>1 && \$1-p>2 {bad=1} {p=\$1} END {exit bad}" /mnt/et/busy.log'
 # Another tool's quota file on a fresh ext4 file system at the same place.
