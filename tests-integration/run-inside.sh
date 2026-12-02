@@ -3343,8 +3343,10 @@ check "the tenant shows its allowance" grep -q 'minute_tasks=1' <(oxpanel-ctl ta
 oxpanel-ctl task delete sfx sched >/dev/null
 echo "-- ACME client leftovers of a previous run"
 setpriv --reuid=oxpanel-acme --regid=oxpanel-acme --clear-groups -- sh -c 'echo left > /var/lib/oxpanel-acme/issued/gone.oxtest.precheck'
+setpriv --reuid=oxpanel-acme --regid=oxpanel-acme --clear-groups -- sh -c 'echo probe > /var/lib/oxpanel-acme/challenges/oxpanel-probe-leftoverOXTEST'
 systemctl restart oxpanel-daemon
 check "a pre-check report a previous run left behind is removed at start-up" test ! -e /var/lib/oxpanel-acme/issued/gone.oxtest.precheck
+check "so is the probe a stopped pre-check left in challenges/" test ! -e /var/lib/oxpanel-acme/challenges/oxpanel-probe-leftoverOXTEST
 check "no drift after the fixes" grep -q '^drifts=0$' <(oxpanel-ctl host reconcile)
 check "the site is removed" grep -q '^removed=true' <(oxpanel-ctl vhost remove "$SF")
 oxpanel-ctl tenant delete sfx --remove-home >/dev/null

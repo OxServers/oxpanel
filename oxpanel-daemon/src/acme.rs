@@ -409,7 +409,10 @@ pub async fn run_precheck(ctx: &Ctx, domain: &Domain, names: &[Domain]) -> Resul
 /// reports they wrote are removed. Nobody waits for those any more; left
 /// alone, a unit that finishes later leaves its report in `issued/` for
 /// good, and a request for the same site meanwhile cannot start its own
-/// unit ("already loaded"). Returns how many reports were removed.
+/// unit ("already loaded"). A client stopped that way cannot remove what
+/// it published in `challenges/` (a pre-check's probe, an order's tokens);
+/// once the stop succeeded no client runs, so every file there is such a
+/// leftover and is removed too. Returns how many files were removed.
 pub async fn collect_leftovers(ctx: &Ctx) -> Result<usize> {
     let out = ctx
         .sys
@@ -421,7 +424,8 @@ pub async fn collect_leftovers(ctx: &Ctx) -> Result<usize> {
             ]),
         )
         .await?;
-    if !out.success() {
+    let stopped = out.success();
+    if !stopped {
         tracing::warn!(output = %out.combined_lossy(), "could not stop the ACME client units of a previous run");
     }
     let mut removed = 0;
@@ -430,8 +434,18 @@ pub async fn collect_leftovers(ctx: &Ctx) -> Result<usize> {
             removed += 1;
         }
     }
+    if stopped {
+        for path in fsutil::list_files_with_suffix(&challenge_dir(&ctx.config), "")? {
+            if fsutil::remove_if_exists(&path)? {
+                removed += 1;
+            }
+        }
+    }
     if removed > 0 {
-        info!(removed, "pre-check reports of a previous run removed");
+        info!(
+            removed,
+            "pre-check reports and challenge files of a previous run removed"
+        );
     }
     Ok(removed)
 }
@@ -520,7 +534,17 @@ mod tests {
             std::fs::write(issued.join(f), "x")
                 .map_err(|e| crate::error::Error::io("write", &issued, e))?;
         }
-        assert_eq!(super::collect_leftovers(&ctx).await?, 2);
+        // What a stopped client published and could not take back.
+        let challenges = super::challenge_dir(&ctx.config);
+        std::fs::create_dir_all(&challenges)
+            .map_err(|e| crate::error::Error::io("mkdir", &challenges, e))?;
+        for f in ["oxpanel-probe-abc", "tokenXYZ"] {
+            std::fs::write(challenges.join(f), "x")
+                .map_err(|e| crate::error::Error::io("write", &challenges, e))?;
+        }
+        assert_eq!(super::collect_leftovers(&ctx).await?, 4);
+        assert!(!challenges.join("oxpanel-probe-abc").exists());
+        assert!(challenges.is_dir(), "the directory itself stays");
         let calls = sys.calls_to(bin::SYSTEMCTL);
         assert_eq!(calls.len(), 1);
         assert_eq!(
