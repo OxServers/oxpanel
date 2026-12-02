@@ -143,7 +143,7 @@ check "the fstab line gained the journalled quota options" bash -c 'grep -E "^/v
 check "the other fstab lines are unchanged" bash -c 'diff <(grep -v et.img /etc/fstab) <(grep -v et.img /root/acc/fstab.before-ext4)'
 check "it was remounted live (the writer kept its open file)" bash -c 'kill -0 $1 && findmnt -no OPTIONS /mnt/et | tr , "\n" | grep -qx usrjquota=aquota.user' _ "$EBUSY"
 check "the quota file is quota_db_t" bash -c 'stat -c %C /mnt/et/aquota.user | grep -q ":quota_db_t:"'
-check "through a file-context rule of its own (the policy labels only /aquota.user and /home/aquota.user)" bash -c 'semanage fcontext -l -C | grep -F "/mnt/et/aquota\.user" | grep -q quota_db_t'
+check "through a file-context rule of its own (the policy has none for /mnt/et/aquota.user)" bash -c 'semanage fcontext -l -C | grep -F "/mnt/et/aquota\.user" | grep -q quota_db_t'
 check "user quotas are on in the kernel" bash -c 'quotaon -p -u /mnt/et | grep -q " is on$" && xfs_quota -f -x -c "state -u" /mnt/et | grep -q "Enforcement: ON"'
 check "they are enforced: a 1 MiB limit for nobody" bash -c 'mkdir -p /mnt/et/nb && chown nobody /mnt/et/nb && xfs_quota -f -x -c "limit -u bhard=1024k $(id -u nobody)" /mnt/et && ! setpriv --reuid=nobody --regid=nobody --clear-groups -- dd if=/dev/zero of=/mnt/et/nb/x bs=1M count=3 2>/dev/null; rc=$?; xfs_quota -f -x -c "limit -u bhard=0 $(id -u nobody)" /mnt/et; rm -rf /mnt/et/nb; exit $rc'
 check "the boot-time quotacheck is skipped unless forced" grep -q '^ConditionKernelCommandLine=quotacheck.mode=force' /etc/systemd/system/systemd-quotacheck.service.d/50-oxpanel-quota.conf

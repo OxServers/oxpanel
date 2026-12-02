@@ -1359,10 +1359,12 @@ Three things the installer takes care of, and anyone doing it by hand must too:
   immutable (`lsattr` shows `i`), and the mark outlives a reboot: to relabel,
   `quotaoff -u /`, `chattr -i /aquota.user`, `restorecon /aquota.user`,
   `quotaon -u /`. (`install.sh --quota` checks the label on every run and does
-  this when it is wrong.) The policy labels only `/aquota.user` and
-  `/home/aquota.user`; for a file system mounted elsewhere add a rule first:
-  `semanage fcontext -a -t quota_db_t '/srv/homes/aquota\.user'` (the installer
-  does, for exactly that file).
+  this when it is wrong.) The policy labels the file at the top of `/` and
+  `/home` (and of a few other places); for a file system mounted elsewhere,
+  where `matchpathcon -n /mnt/homes/aquota.user` does not print `quota_db_t`,
+  add a rule first:
+  `semanage fcontext -a -t quota_db_t '/mnt/homes/aquota\.user'` (the installer
+  does, for exactly that file; `--uninstall` leaves it, with the file).
 - **The boot-time quotacheck.** After an unclean shutdown systemd's
   `systemd-quotacheck.service` would run `quotacheck` on every file system with
   quota options. Journalled quotas do not need it (proven on the acceptance VM:
@@ -2302,8 +2304,10 @@ trash, which only the engine purges), `/var/lib/oxpanel-backups`,
 `/etc/pki/oxpanel`, the Nginx files of the sites (they keep being served), the sshd drop-in
 and the SFTP keys, per-tenant slices, PHP and application units (still running, no longer
 manageable; Node.js and Python applications need the OxPanel SELinux module that the
-package removal takes out, so they stop until you install again), and all other packages
-and firewall rules. By hand:
+package removal takes out, so they stop until you install again), the disk-quota setup
+(§9.1: the mount options, and on ext4 the quota file, its file-context rule if one was
+needed and the quotacheck drop-in; the customers' limits stay enforced), and all other
+packages and firewall rules. By hand:
 
 ```sh
 sudo systemctl disable --now oxpanel-daemon

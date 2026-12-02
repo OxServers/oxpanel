@@ -1202,9 +1202,10 @@ ext4_quota_label() { # <mount point> <quota file>
   case "$(stat -c %C "$qf")" in *:quota_db_t:*) return 0;; esac
   if ext4_quota_on "$target"; then was_on=1; run quotaoff -u "$target" || return 1; fi
   run chattr -i "$qf" || return 1
-  # The stock policy labels /aquota.user and /home/aquota.user; a quota file
-  # elsewhere (a home base mounted at /srv/homes, say) needs a rule of its own,
-  # for exactly that file.
+  # The stock policy labels the quota file at the top of / and /home (and of a
+  # few other places); one elsewhere (a home base mounted at /mnt/homes, say)
+  # needs a rule of its own, for exactly that file. It stays on --uninstall,
+  # with the file and the limits it holds.
   if ! matchpathcon -n "$qf" 2>/dev/null | grep -q ':quota_db_t:'; then
     # shellcheck disable=SC2016 # a sed expression: $ is a literal character here
     run semanage fcontext -a -t quota_db_t "$(printf '%s' "$qf" | sed 's/[][\\.*^$()+?{}|]/\\&/g')" || return 1
