@@ -67,7 +67,8 @@ U="$(id -u $T)"
 check "the kernel holds the limit" bash -c 'xfs_quota -f -x -c "report -u -n -N -b -i -L $1 -U $1" / | grep -qE "^#$1 +[0-9]+ +20480 +20480 .* 300 +300 "' _ "$U"
 check "writing 25 MiB as the account fails with EDQUOT" bash -c 'out="$(setpriv --reuid=$1 --regid=$1 --clear-groups -- dd if=/dev/zero of=/home/$1/big bs=1M count=25 2>&1)"; rc=$?; test $rc -ne 0 && grep -q "Disk quota exceeded" <<<"$out"' _ $T
 check "usage from the quota system: at the limit" bash -c 'u="$(oxpanel-ctl tenant usage $1 | sed -n "s/.* disk_usage=\([0-9]*\).*/\1/p")"; test "$u" -ge $((19 << 20)) && test "$u" -le $((20 << 20))' _ $T
-check "it equals what du counts in the home" bash -c 'u="$(oxpanel-ctl tenant usage $1 | sed -n "s/.* disk_usage=\([0-9]*\).*/\1/p")"; d=$(( $(du -sk /home/$1 | cut -f1) * 1024 )); test "$u" = "$d" || { echo "usage=$u du=$d"; exit 1; }' _ $T
+# (within 128 KiB: du also counts what root owns in the home, the quota only the account's)
+check "it equals what du counts in the home" bash -c 'u="$(oxpanel-ctl tenant usage $1 | sed -n "s/.* disk_usage=\([0-9]*\).*/\1/p")"; d=$(( $(du -sk /home/$1 | cut -f1) * 1024 )); echo "usage=$u du=$d"; x=$(( u > d ? u - d : d - u )); test "$x" -le $((128 << 10))' _ $T
 rm -f /home/$T/big
 
 # The file manager (the engine's worker, as the account).
