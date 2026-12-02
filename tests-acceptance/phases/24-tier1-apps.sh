@@ -79,6 +79,10 @@ check "no mail was sent by the installer" test ! -e $B/wp-content/notification-w
 check_not "the password never reached the journal" bash -c 'journalctl -b --no-pager | grep -qF -- "$1"' _ "$PW"
 check "no installer input is left on disk" test -z "$(ls -A /var/lib/oxpanel/apps/jobs | grep -v '\.json$' || true)"
 check "listed with its version" ctl_ok "^installation=$INST app=wordpress domain=wpacc.test path=/blog state=ready managed=true version=6.9-fixture" oxpanel-ctl apps list --tenant wpacc
+# Engine 0.5.0: the folder installation got its own front controller.
+check "the installer gave /blog its own front controller" ctl_ok '^app-folder /blog$' oxpanel-ctl web app-folders wpacc.test
+check "a pretty link below /blog is answered by /blog/index.php" http_body_is wpacc.test /blog/2026/12/a-post/ "FIXTURE-WP Acceptance blog http://wpacc.test/blog"
+check "and scripts are off in its upload folders" ctl_ok '^wordpress_uploads=no-scripts$' oxpanel-ctl web no-scripts wpacc.test
 
 # --- reset, automatic updates ---------------------------------------------
 NEW="$(oxpanel-ctl apps reset-password --tenant wpacc "$INST" | sed -n 's/^admin_password=//p')"

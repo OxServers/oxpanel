@@ -51,6 +51,17 @@ as_user $T tee $A/public/index.php >/dev/null <<'EOF'
 <?php
 $app = require __DIR__ . '/../bootstrap/app.php';
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+$logs = $app['base'] . '/storage/logs';
+if ($path === '/rotate') {
+    // What Laravel's "daily" log channel and log viewers do: a dated file,
+    // renamed, truncated, deleted.
+    file_put_contents("$logs/laravel-2026-01-01.log", "old\n");
+    rename("$logs/laravel-2026-01-01.log", "$logs/laravel-2026-01-02.log");
+    file_put_contents("$logs/laravel-2026-01-02.log", '');
+    unlink("$logs/laravel-2026-01-02.log");
+    echo is_file("$logs/laravel-2026-01-02.log") ? "ROTATE FAILED\n" : "ROTATED\n";
+    exit;
+}
 lara_log($app['base'], 'web ' . $path);
 file_put_contents($app['base'] . '/storage/framework/sessions/s1', serialize(['path' => $path]));
 header('Content-Type: text/plain');
@@ -82,6 +93,7 @@ check "nothing above public/ is reachable" bash -c '! curl -s --path-as-is -H "H
 check "PHP-FPM wrote the log in storage/logs, as the account" bash -c 'grep -q "web /users/42" '"$A"'/storage/logs/laravel.log && test "$(stat -c %U '"$A"'/storage/logs/laravel.log)" = '"$T"
 check "and the compiled file in bootstrap/cache" test -f $A/bootstrap/cache/config.php
 check "and a session file" test -f $A/storage/framework/sessions/s1
+check "PHP-FPM creates, renames, truncates and deletes log files in storage/logs" http_body_is $D /rotate ROTATED
 info "labels: app $(stat -c %C $A | cut -d: -f3), public $(stat -c %C $A/public | cut -d: -f3), storage/logs $(stat -c %C $A/storage/logs | cut -d: -f3), laravel.log $(stat -c %C $A/storage/logs/laravel.log | cut -d: -f3), bootstrap/cache/config.php $(stat -c %C $A/bootstrap/cache/config.php | cut -d: -f3)"
 check "no AVC denial so far" test "$(avc_count)" = "$AVC0"
 
