@@ -79,6 +79,7 @@ fn tenant(keys: Vec<SftpKeyRecord>) -> TenantRecord {
         sftp_keys: keys,
         sftp_password: false,
         php_limits: PhpLimits::default(),
+        minute_tasks: 0,
     }
 }
 

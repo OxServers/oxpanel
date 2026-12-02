@@ -1,6 +1,7 @@
-//! Property tests of the web tools (engine 0.4.0): every value a customer
-//! supplies for redirects, protected folders and the IP blocker, and the
-//! server block they render into.
+//! Property tests of the web tools (engine 0.4.0; script-free folders,
+//! blocked paths and application folders from 0.5.0): every value a customer
+//! supplies for redirects, protected folders, the IP blocker and the folder
+//! lists, and the server block they render into.
 //!
 //! - an accepted value contains nothing that is special to Nginx;
 //! - whatever text is put into a site's record, rendering either fails or
@@ -23,6 +24,7 @@ use proptest::prelude::*;
 use oxpanel_daemon::config::Config;
 use oxpanel_daemon::nginx::{self, ServerBlock};
 use oxpanel_daemon::validate::{Domain, Username};
+use oxpanel_daemon::webtools::folders::{BlockKind, BlockedPath, WebFolder};
 use oxpanel_daemon::webtools::render::SiteWeb;
 use oxpanel_daemon::webtools::types::{
     FolderUserName, IpNet, Realm, RedirectTarget, WebPassword, WebPath,
@@ -144,9 +146,9 @@ proptest! {
     /// structure of the engine's own.
     #[test]
     fn hostile_records_cannot_change_a_server_block(
-        texts in prop::collection::vec(any_text(), 8),
+        texts in prop::collection::vec(any_text(), 11),
         kind in 0..3usize,
-        flags in any::<[bool; 3]>(),
+        flags in any::<[bool; 4]>(),
         php in any::<bool>(),
     ) {
         let kinds = [RedirectKind::Exact, RedirectKind::Prefix, RedirectKind::Site];
@@ -168,6 +170,14 @@ proptest! {
                 users: vec![FolderUser { name: texts[5].clone(), hash: texts[6].clone() }],
             }],
             ip_block: vec![IpBlockEntry { cidr: texts[7].clone(), note: texts[2].clone() }],
+            wp_uploads_no_scripts: flags[3],
+            script_free: vec![WebFolder { path: texts[8].clone(), note: texts[2].clone() }],
+            blocked: vec![BlockedPath {
+                path: texts[9].clone(),
+                kind: if flags[3] { BlockKind::File } else { BlockKind::Folder },
+                note: texts[2].clone(),
+            }],
+            app_folders: vec![WebFolder { path: texts[10].clone(), note: texts[2].clone() }],
         };
         if let Some(out) = render(&web, php) {
             check_structure(&out)?;
@@ -322,6 +332,27 @@ fn the_structure_check_accepts_a_known_good_block() {
         }],
         ip_block: vec![IpBlockEntry {
             cidr: "192.0.2.0/24".into(),
+            note: String::new(),
+        }],
+        wp_uploads_no_scripts: true,
+        script_free: vec![WebFolder {
+            path: "/files".into(),
+            note: String::new(),
+        }],
+        blocked: vec![
+            BlockedPath {
+                path: "/private".into(),
+                kind: BlockKind::Folder,
+                note: String::new(),
+            },
+            BlockedPath {
+                path: "/backup.sql".into(),
+                kind: BlockKind::File,
+                note: String::new(),
+            },
+        ],
+        app_folders: vec![WebFolder {
+            path: "/blog".into(),
             note: String::new(),
         }],
     };

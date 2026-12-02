@@ -235,6 +235,12 @@ pub enum Error {
 
     #[error("tenant '{tenant}' already has the maximum of {max} scheduled tasks")]
     TaskLimitReached { tenant: String, max: u32 },
+    /// Engine 0.5.0: no room for another task on the minute.
+    #[error("tenant '{tenant}' may have {max} tasks on the minute (SetTenantTaskLimits)")]
+    MinuteTaskLimitReached { tenant: String, max: u32 },
+    /// Engine 0.5.0: the allowance cannot go below what the tenant has.
+    #[error("tenant '{tenant}' has {have} tasks on the minute; change or delete them first")]
+    MinuteTasksInUse { tenant: String, have: usize },
 
     /// PHP settings were sent for a site that does not run PHP.
     #[error("virtual host '{0}' does not run PHP; enable PHP first")]
@@ -369,6 +375,8 @@ impl Error {
                 | Self::TooManyUploads(_)
                 | Self::TaskNotFound { .. }
                 | Self::TaskLimitReached { .. }
+                | Self::MinuteTaskLimitReached { .. }
+                | Self::MinuteTasksInUse { .. }
                 | Self::PhpNotEnabled(_)
                 | Self::DnsUnavailable(_)
                 | Self::DnsZoneNotFound(_)
@@ -438,7 +446,8 @@ impl From<Error> for Status {
             | Error::DnsUnavailable(_)
             | Error::DnsConflict(_)
             | Error::TenantHasDnsZones(_)
-            | Error::TenantHasMailDomains(_) => Status::failed_precondition(message),
+            | Error::TenantHasMailDomains(_)
+            | Error::MinuteTasksInUse { .. } => Status::failed_precondition(message),
             Error::DnsZoneNotFound(_) | Error::DnsRecordNotFound { .. } => {
                 Status::not_found(message)
             }
@@ -450,6 +459,7 @@ impl From<Error> for Status {
             | Error::TooManyFileJobs
             | Error::TooManyUploads(_)
             | Error::TaskLimitReached { .. }
+            | Error::MinuteTaskLimitReached { .. }
             | Error::BackupNoSpace { .. } => Status::resource_exhausted(message),
             Error::Mail { code, .. } => code.status(message),
             Error::Web { code, .. } => code.status(message),
@@ -576,6 +586,12 @@ pub enum WebCode {
     ErrorPageCodeUnsupported,
     ErrorPageTooLarge,
     WeakPassword,
+    /// Engine 0.5.0: the same path twice in a list of folders or blocked paths.
+    DuplicatePath,
+    /// Engine 0.5.0: a path of one tool would take requests away from
+    /// another's (an application folder below a protected or blocked folder,
+    /// a redirect or protected folder at or below a blocked folder, ...).
+    PathConflict,
 }
 
 impl WebCode {
@@ -596,11 +612,13 @@ impl WebCode {
             Self::ErrorPageCodeUnsupported => "error_page_code_unsupported",
             Self::ErrorPageTooLarge => "error_page_too_large",
             Self::WeakPassword => "weak_password",
+            Self::DuplicatePath => "duplicate_path",
+            Self::PathConflict => "path_conflict",
         }
     }
 
     /// Every code, for the contract test.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::AccountSuspended,
         Self::LimitReached,
         Self::ReservedPath,
@@ -616,13 +634,16 @@ impl WebCode {
         Self::ErrorPageCodeUnsupported,
         Self::ErrorPageTooLarge,
         Self::WeakPassword,
+        Self::DuplicatePath,
+        Self::PathConflict,
     ];
 
     pub(crate) fn status(self, message: String) -> Status {
         match self {
             Self::AccountSuspended
             | Self::OverlapsProtectedFolder
-            | Self::SiteRedirectExclusive => Status::failed_precondition(message),
+            | Self::SiteRedirectExclusive
+            | Self::PathConflict => Status::failed_precondition(message),
             Self::LimitReached => Status::resource_exhausted(message),
             Self::FolderNotFound | Self::FolderUserNotFound => Status::not_found(message),
             Self::ReservedPath
@@ -633,7 +654,8 @@ impl WebCode {
             | Self::BlockEveryoneUnconfirmed
             | Self::ErrorPageCodeUnsupported
             | Self::ErrorPageTooLarge
-            | Self::WeakPassword => Status::invalid_argument(message),
+            | Self::WeakPassword
+            | Self::DuplicatePath => Status::invalid_argument(message),
         }
     }
 }
@@ -876,7 +898,8 @@ mod tests {
         let expect = |c: WebCode| match c {
             WebCode::AccountSuspended
             | WebCode::OverlapsProtectedFolder
-            | WebCode::SiteRedirectExclusive => Code::FailedPrecondition,
+            | WebCode::SiteRedirectExclusive
+            | WebCode::PathConflict => Code::FailedPrecondition,
             WebCode::LimitReached => Code::ResourceExhausted,
             WebCode::FolderNotFound | WebCode::FolderUserNotFound => Code::NotFound,
             _ => Code::InvalidArgument,

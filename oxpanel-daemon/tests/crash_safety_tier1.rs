@@ -19,6 +19,7 @@ mod common;
 use common::{assert_consistent, Fault, Services, World};
 use oxpanel_daemon::validate::{Domain, Limits};
 use oxpanel_daemon::vhost::VHostRequest;
+use oxpanel_daemon::webtools::folders::{BlockKind, RawBlocked};
 use oxpanel_daemon::webtools::types::WebPath;
 use oxpanel_daemon::webtools::{auth, RawRule, RedirectKind, WebToolsService};
 use oxpanel_daemon::Result;
@@ -37,9 +38,10 @@ enum Op {
     SetErrorPage,
     ResetErrorPage,
     RemoveSite,
+    SetFolderRules,
 }
 
-const ALL: [Op; 9] = [
+const ALL: [Op; 10] = [
     Op::SetRedirects,
     Op::SetIpBlocklist,
     Op::PutFolder,
@@ -49,6 +51,7 @@ const ALL: [Op; 9] = [
     Op::SetErrorPage,
     Op::ResetErrorPage,
     Op::RemoveSite,
+    Op::SetFolderRules,
 ];
 
 fn web(d: &Services) -> WebToolsService {
@@ -173,6 +176,22 @@ async fn run(op: Op, d: &Services) -> Result<()> {
         Op::RemoveSite => {
             d.vhosts.remove(SITE).await?;
         }
+        // Engine 0.5.0: the three folder lists, one after the other.
+        Op::SetFolderRules => {
+            w.set_script_free(SITE, true, &[("/files".into(), String::new())])
+                .await?;
+            w.set_blocked_paths(
+                SITE,
+                &[RawBlocked {
+                    kind: Some(BlockKind::Folder),
+                    path: "/private".into(),
+                    note: String::new(),
+                }],
+            )
+            .await?;
+            w.set_app_folders(SITE, &[("/blog".into(), String::new())])
+                .await?;
+        }
     }
     Ok(())
 }
@@ -256,6 +275,21 @@ async fn verify(op: Op, w: &World, d: &Services, context: &str) {
                 !c.contains("error_page 404") && c.contains("error_page 503"),
                 "{context}"
             );
+        }
+        Op::SetFolderRules => {
+            let web = rec.expect("site").web;
+            assert_eq!(
+                (
+                    web.script_free.len(),
+                    web.blocked.len(),
+                    web.app_folders.len()
+                ),
+                (1, 1, 1),
+                "{context}"
+            );
+            assert!(c.contains("location ~ ^/files/.*[.]php$ {"), "{context}");
+            assert!(c.contains("location ^~ /private/ {"), "{context}");
+            assert!(c.contains("location /blog/ {"), "{context}");
         }
         Op::RemoveSite => {
             assert!(rec.is_none(), "{context}");

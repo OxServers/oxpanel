@@ -79,6 +79,10 @@ check "no mail was sent by the installer" test ! -e $B/wp-content/notification-w
 check_not "the password never reached the journal" bash -c 'journalctl -b --no-pager | grep -qF -- "$1"' _ "$PW"
 check "no installer input is left on disk" test -z "$(ls -A /var/lib/oxpanel/apps/jobs | grep -v '\.json$' || true)"
 check "listed with its version" ctl_ok "^installation=$INST app=wordpress domain=wpacc.test path=/blog state=ready managed=true version=6.9-fixture" oxpanel-ctl apps list --tenant wpacc
+# Engine 0.5.0: the folder installation got its own front controller.
+check "the installer gave /blog its own front controller" ctl_ok '^app-folder /blog$' oxpanel-ctl web app-folders wpacc.test
+check "a pretty link below /blog is answered by /blog/index.php" http_body_is wpacc.test /blog/2026/12/a-post/ "FIXTURE-WP Acceptance blog http://wpacc.test/blog"
+check "and scripts are off in its upload folders" ctl_ok '^wordpress_uploads=no-scripts$' oxpanel-ctl web no-scripts wpacc.test
 
 # --- reset, automatic updates ---------------------------------------------
 NEW="$(oxpanel-ctl apps reset-password --tenant wpacc "$INST" | sed -n 's/^admin_password=//p')"
@@ -129,16 +133,36 @@ fi
 check "no apps drift" bash -c '! oxpanel-ctl host reconcile | grep -q APP_'
 
 # --- one real download from wordpress.org (optional) --------------------------
+REAL=skip
 if curl -sSf -o /dev/null --max-time 20 https://wordpress.org/latest.tar.gz.sha1; then
   use_source ""
   check "the source is wordpress.org again" ctl_ok 'source=https://wordpress.org/latest.tar.gz$' oxpanel-ctl apps catalog
   out="$(app_install wpacc wpacc.test real "Real WordPress")"
   echo "$out" | sed 's/^admin_password=.*/admin_password=<hidden>/'
+  REAL=run
+  # The checksum file answered but the release itself did not come through
+  # (a transfer that broke off): the internet, not the engine. The job rolled
+  # itself back; the fixture covered the installer path.
+  if grep -q 'code=download_failed' <<<"$out"; then REAL=broken; fi
+fi
+if [ "$REAL" = broken ]; then
+  info "SKIP real WordPress: its download broke off ($(sed -n 's/^message=//p' <<<"$out"))"
+  check "the broken download left nothing" bash -c 'test ! -e /home/wpacc/public_html/real/wp-config.php'
+elif [ "$REAL" = run ]; then
   check "real WordPress downloaded, verified and installed" grep -q ' state=succeeded ' <<<"$out"
   check "its version is read from its files" grep -qE '^installation=[^ ]+ version=[0-9]+\.[0-9]' <<<"$out"
   eventually "its front page answers 200" 30 1 bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: wpacc.test" http://127.0.0.1/real/)" = 200'
   check "its login page is WordPress's" bash -c 'curl -s -H "Host: wpacc.test" http://127.0.0.1/real/wp-login.php | grep -q "wp-submit"'
   check "its tables exist in its own database" bash -c 'mariadb --no-defaults -uroot -N -e "SHOW TABLES FROM wpacc_wp2" | grep -q wp_options'
+  # Engine 0.5.0: pretty links of a WordPress in a folder (its own front controller).
+  check "the installer gave its folder a front controller" ctl_ok '^app-folder /real$' oxpanel-ctl web app-folders wpacc.test
+  check "and switched scripts off in its upload folders" ctl_ok '^wordpress_uploads=no-scripts$' oxpanel-ctl web no-scripts wpacc.test
+  check "permalinks set to the post name (options table)" mariadb --no-defaults -uroot wpacc_wp2 -e "UPDATE wp_options SET option_value='/%postname%/' WHERE option_name='permalink_structure'; DELETE FROM wp_options WHERE option_name='rewrite_rules'"
+  eventually "the first post answers 200 at its pretty link" 30 1 bash -c 'test "$(curl -s -o /root/acc/hello.html -w "%{http_code}" -H "Host: wpacc.test" http://127.0.0.1/real/hello-world/)" = 200'
+  check "and it is the post" grep -q 'Hello world!' /root/acc/hello.html
+  check "a page that does not exist is WordPress's 404, not the site's" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: wpacc.test" http://127.0.0.1/real/no-such-post-xyz/)" = 404'
+  as_user wpacc sh -c 'mkdir -p /home/wpacc/public_html/real/wp-content/uploads && echo "<?php echo 1;" > /home/wpacc/public_html/real/wp-content/uploads/x.php'
+  check "a script dropped into its uploads is refused" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: wpacc.test" http://127.0.0.1/real/wp-content/uploads/x.php)" = 403'
   check "removal" ctl_ok '^removed=true' oxpanel-ctl apps remove --tenant wpacc "$(field installation "$out")"
 else
   info "SKIP real download: wordpress.org is not reachable from this VM (the fixture covered the installer path)"

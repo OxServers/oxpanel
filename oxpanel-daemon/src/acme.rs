@@ -403,6 +403,39 @@ pub async fn run_precheck(ctx: &Ctx, domain: &Domain, names: &[Domain]) -> Resul
     Ok(parse_precheck(&report, names))
 }
 
+/// At start-up, before anything starts a client: the client units a
+/// previous run of the daemon started and never collected (it was stopped
+/// or restarted while it waited for them) are stopped, and the pre-check
+/// reports they wrote are removed. Nobody waits for those any more; left
+/// alone, a unit that finishes later leaves its report in `issued/` for
+/// good, and a request for the same site meanwhile cannot start its own
+/// unit ("already loaded"). Returns how many reports were removed.
+pub async fn collect_leftovers(ctx: &Ctx) -> Result<usize> {
+    let out = ctx
+        .sys
+        .run(
+            CommandSpec::new(bin::SYSTEMCTL, ctx.config.command_timeout).args([
+                "stop",
+                "--",
+                "oxpanel-acme-*.service",
+            ]),
+        )
+        .await?;
+    if !out.success() {
+        tracing::warn!(output = %out.combined_lossy(), "could not stop the ACME client units of a previous run");
+    }
+    let mut removed = 0;
+    for path in fsutil::list_files_with_suffix(&issued_dir(&ctx.config), ".precheck")? {
+        if fsutil::remove_if_exists(&path)? {
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        info!(removed, "pre-check reports of a previous run removed");
+    }
+    Ok(removed)
+}
+
 /// Control characters out, length bounded: the text came from an
 /// unprivileged process.
 fn printable(s: &str) -> String {
@@ -467,6 +500,49 @@ pub fn discard(ctx: &Ctx, domain: &Domain) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::failure_reason;
+
+    #[tokio::test]
+    async fn leftovers_of_a_previous_run_are_stopped_and_removed() -> crate::error::Result<()> {
+        use crate::system::{bin, FakeSystem};
+        let dir = tempfile::tempdir().map_err(|e| crate::error::Error::io("tempdir", "/tmp", e))?;
+        let mut cfg = crate::config::Config::default();
+        crate::config::sandbox_feature_paths(&mut cfg, dir.path());
+        let sys = std::sync::Arc::new(FakeSystem::new());
+        let ctx = crate::ctx::Ctx::new(cfg, sys.clone(), false);
+        let issued = super::issued_dir(&ctx.config);
+        std::fs::create_dir_all(&issued)
+            .map_err(|e| crate::error::Error::io("mkdir", &issued, e))?;
+        for f in [
+            "gone.example.precheck",
+            "x.example.precheck",
+            "x.example.pem",
+        ] {
+            std::fs::write(issued.join(f), "x")
+                .map_err(|e| crate::error::Error::io("write", &issued, e))?;
+        }
+        assert_eq!(super::collect_leftovers(&ctx).await?, 2);
+        let calls = sys.calls_to(bin::SYSTEMCTL);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls.first().map(|c| c
+                .args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()),
+            Some(vec![
+                "stop".to_owned(),
+                "--".into(),
+                "oxpanel-acme-*.service".into()
+            ])
+        );
+        assert!(!issued.join("x.example.precheck").exists());
+        assert!(
+            issued.join("x.example.pem").exists(),
+            "only pre-check reports"
+        );
+        assert_eq!(super::collect_leftovers(&ctx).await?, 0);
+        Ok(())
+    }
 
     #[test]
     fn the_failure_reason_is_the_clients_not_systemds() {

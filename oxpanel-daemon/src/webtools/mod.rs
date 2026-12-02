@@ -1,5 +1,7 @@
 //! Web tools of a site (engine 0.4.0): redirects, custom error pages,
-//! password-protected folders and the IP blocker.
+//! password-protected folders and the IP blocker; engine 0.5.0 adds folders
+//! where scripts never run, blocked paths and application folders
+//! ([`folders`]).
 //!
 //! All four change the site's Nginx server block. Their state is one field of
 //! the site's record ([`WebTools`] in `VHostRecord::web`), so everything that
@@ -17,6 +19,7 @@
 
 pub mod auth;
 pub mod error_pages;
+pub mod folders;
 pub mod render;
 pub mod types;
 
@@ -60,6 +63,25 @@ pub struct WebTools {
     pub folders: Vec<ProtectedFolder>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ip_block: Vec<IpBlockEntry>,
+    /// Engine 0.5.0: `*.php` below any `wp-content/uploads/` of the site is
+    /// never run (on for sites created from 0.5.0 on).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub wp_uploads_no_scripts: bool,
+    /// Engine 0.5.0: folders where `*.php` is never run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub script_free: Vec<folders::WebFolder>,
+    /// Engine 0.5.0: folders and files nobody may fetch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<folders::BlockedPath>,
+    /// Engine 0.5.0: folders with a front controller of their own
+    /// (`<folder>/index.php`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub app_folders: Vec<folders::WebFolder>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if signature
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl WebTools {
@@ -68,6 +90,19 @@ impl WebTools {
             && self.error_pages.is_empty()
             && self.folders.is_empty()
             && self.ip_block.is_empty()
+            && !self.wp_uploads_no_scripts
+            && self.script_free.is_empty()
+            && self.blocked.is_empty()
+            && self.app_folders.is_empty()
+    }
+
+    /// What a site created from engine 0.5.0 on starts with: scripts never
+    /// run in WordPress upload folders.
+    pub fn new_site() -> Self {
+        Self {
+            wp_uploads_no_scripts: true,
+            ..Self::default()
+        }
     }
 
     /// The same, with the users' password hashes blanked (for backups).
@@ -507,6 +542,8 @@ impl WebToolsService {
         after: &VHostRecord,
     ) -> Result<bool> {
         let cfg = &self.ctx.config;
+        // Every change, whichever tool: the locations must not shadow each other.
+        folders::check_layout(&after.web)?;
         let auth_changed = auth::write_files(&self.ctx, after).await?;
         let block = crate::vhost::render_vhost(cfg, tenant, after)?;
         let conf_changed = match nginx::install_config(

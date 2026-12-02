@@ -72,6 +72,7 @@ fn all_tools() -> WebTools {
                 note: String::new(),
             },
         ],
+        ..WebTools::default()
     }
 }
 
@@ -162,6 +163,17 @@ server {
     location ~ /\. {
         deny all;
         return 404;
+    }
+
+    # Well-known files (security.txt, app links, ...): static files only.
+    location ^~ /.well-known/ {
+        location ~ "^/[.]well-known/(.*/)?[.]" {
+            return 404;
+        }
+        location ~ [.]php$ {
+            return 404;
+        }
+        try_files $uri =404;
     }
 
     location / {
@@ -1449,5 +1461,342 @@ async fn redirect_targets_the_engine_serves_for_something_else_are_refused() -> 
         e.as_ref().and_then(code_of),
         Some(WebCode::RedirectReservedTarget)
     );
+    Ok(())
+}
+
+// ---- Engine 0.5.0: script-free folders, blocked paths, application folders ------------
+
+fn folder_tools() -> WebTools {
+    let folder = |path: &str| ProtectedFolder {
+        path: path.into(),
+        realm: "R".into(),
+        enabled: true,
+        users: vec![],
+    };
+    let wf = |path: &str| folders::WebFolder {
+        path: path.into(),
+        note: String::new(),
+    };
+    WebTools {
+        folders: vec![folder("/blog/wp-admin"), folder("/shop")],
+        wp_uploads_no_scripts: true,
+        script_free: vec![wf("/files.d")],
+        blocked: vec![
+            folders::BlockedPath {
+                path: "/private".into(),
+                kind: folders::BlockKind::Folder,
+                note: "logs".into(),
+            },
+            folders::BlockedPath {
+                path: "/backup.sql".into(),
+                kind: folders::BlockKind::File,
+                note: String::new(),
+            },
+        ],
+        app_folders: vec![wf("/blog"), wf("/shop")],
+        ..WebTools::default()
+    }
+}
+
+const SCRIPT_RULES: &str = "
+    # Scripts never run in WordPress upload folders (at the root or in a folder).
+    location ~ /wp-content/uploads/.*[.]php$ {
+        return 403;
+    }
+
+    # Scripts never run in /files.d.
+    location ~ ^/files[.]d/.*[.]php$ {
+        return 403;
+    }
+
+    location ~ \\.php$ {
+        try_files $uri =404;";
+
+const BLOCKED: &str = "
+    # Blocked folder: nobody may fetch anything in it.
+    location = /private {
+        return 403;
+    }
+    location ^~ /private/ {
+        return 403;
+    }
+
+    # Blocked file.
+    location = /backup.sql {
+        return 403;
+    }
+";
+
+#[test]
+fn folder_rules_render_before_php_and_inside_protected_folders() {
+    let php = render(&folder_tools(), Mode::Php, None, false);
+    // At server level, before the PHP location (the first matching regex wins).
+    assert!(php.contains(SCRIPT_RULES), "{php}");
+    // Inside a protected folder too (its ^~ hides the server's expressions),
+    // and its fallback is the application folder's front controller.
+    let admin = php
+        .split("location ^~ /blog/wp-admin/ {")
+        .nth(1)
+        .and_then(|s| s.split("\n    }\n").next())
+        .unwrap_or_default();
+    assert!(
+        admin.contains(
+            "        location ~ /wp-content/uploads/.*[.]php$ {\n            return 403;"
+        ),
+        "{admin}"
+    );
+    assert!(admin.contains("        location ~ ^/files[.]d/.*[.]php$ {"));
+    assert!(admin.contains("try_files $uri $uri/ /blog/index.php$is_args$args;"));
+    // A protected application folder carries the front controller itself;
+    // no second location of the same prefix.
+    assert!(php.contains("try_files $uri $uri/ /shop/index.php$is_args$args;"));
+    assert!(!php.contains("location /shop/ {"));
+    assert!(php.contains(
+        "    # Application folder: what is not a file goes to its own index.php.
+    location /blog/ {
+        try_files $uri $uri/ /blog/index.php$is_args$args;
+    }
+"
+    ));
+    assert!(php.contains(BLOCKED));
+    // The site's own front controller is unchanged.
+    assert!(php.contains("    location / {\n        try_files $uri $uri/ /index.php$is_args$args;"));
+    // Without PHP: every .php is refused anyway; no script rules, no front
+    // controllers; blocked paths stay.
+    for mode in [Mode::Static, Mode::App] {
+        let s = render(&folder_tools(), mode, None, false);
+        assert!(!s.contains("wp-content") && !s.contains("files[.]d"), "{s}");
+        assert!(!s.contains("index.php"), "{s}");
+        assert!(s.contains(BLOCKED));
+    }
+    // Suspended: nothing of it.
+    let s = render(&folder_tools(), Mode::Php, None, true);
+    assert!(!s.contains("/private") && !s.contains("wp-content"));
+}
+
+#[test]
+fn well_known_files_are_static_for_every_site() {
+    for mode in [Mode::Static, Mode::Php, Mode::App] {
+        for tls in [None, Some(tls_block(false))] {
+            let s = render(&WebTools::default(), mode, tls, false);
+            let n = if tls.is_some() { 2 } else { 1 };
+            assert_eq!(s.matches("location ^~ /.well-known/ {").count(), n, "{s}");
+            assert_eq!(
+                s.matches(
+                    "        location ~ \"^/[.]well-known/(.*/)?[.]\" {\n            return 404;"
+                )
+                .count(),
+                n
+            );
+            assert_eq!(
+                s.matches("        location ~ [.]php$ {\n            return 404;\n        }\n        try_files $uri =404;").count(),
+                n
+            );
+        }
+    }
+    // HTTP redirected to HTTPS: only the ACME location stays on port 80.
+    let s = render(
+        &WebTools::default(),
+        Mode::Php,
+        Some(tls_block(true)),
+        false,
+    );
+    assert_eq!(s.matches("location ^~ /.well-known/ {").count(), 1);
+    let http = s.split("listen 443").next().unwrap_or_default();
+    assert!(http.contains("location ^~ /.well-known/acme-challenge/ {"));
+    assert!(!http.contains("location ^~ /.well-known/ {"));
+}
+
+async fn php_harness() -> Harness {
+    let h = harness(false).await;
+    h.vhosts
+        .configure(VHostRequest {
+            domain: "example.com".into(),
+            tenant: "alice".into(),
+            aliases: vec!["www.example.com".into()],
+            php: true,
+            ..VHostRequest::default()
+        })
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    h.sys.clear_calls();
+    h
+}
+
+fn pairs(paths: &[&str]) -> Vec<(String, String)> {
+    paths
+        .iter()
+        .map(|p| ((*p).to_owned(), String::new()))
+        .collect()
+}
+
+#[tokio::test]
+async fn new_sites_start_with_scripts_off_in_wordpress_uploads() -> Result<()> {
+    let h = php_harness().await;
+    let (on, list) = h.web.script_free("example.com")?;
+    assert!(on && list.is_empty());
+    assert!(conf(&h).contains("location ~ /wp-content/uploads/.*[.]php$ {\n        return 403;"));
+    // A record written before 0.5.0 (no field) keeps its file: switch off.
+    let mut rec = h
+        .ctx
+        .store
+        .load_vhost(&d("example.com"))?
+        .unwrap_or_else(|| panic!("site"));
+    let json = serde_json::to_string(&rec.web).unwrap_or_default();
+    assert!(json.contains("wp_uploads_no_scripts"));
+    rec.web = serde_json::from_str("{}").unwrap_or_default();
+    assert!(!rec.web.wp_uploads_no_scripts);
+    // Re-saving an existing site through ConfigureVirtualHost keeps the switch.
+    h.web.set_script_free("example.com", false, &[]).await?;
+    let (rec, _) = h
+        .vhosts
+        .configure(VHostRequest {
+            domain: "example.com".into(),
+            tenant: "alice".into(),
+            php: true,
+            ..VHostRequest::default()
+        })
+        .await?;
+    assert!(!rec.web.wp_uploads_no_scripts);
+    assert!(!conf(&h).contains("wp-content"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn folder_lists_through_the_service() -> Result<()> {
+    let h = php_harness().await;
+    let (on, list, changed) = h
+        .web
+        .set_script_free("example.com", true, &pairs(&["/files/"]))
+        .await?;
+    assert!(on && changed);
+    assert_eq!(list.first().map(|f| f.path.as_str()), Some("/files"));
+    // Activated through the validate-then-reload path.
+    let calls = h.sys.calls();
+    assert_eq!(
+        calls.iter().map(|c| c.program).collect::<Vec<_>>(),
+        vec![bin::NGINX, bin::SYSTEMCTL]
+    );
+    assert_eq!(
+        calls.first().map(args),
+        Some(vec!["-t".to_owned(), "-q".into()])
+    );
+    h.sys.clear_calls();
+    assert!(
+        !h.web
+            .set_script_free("example.com", true, &pairs(&["/files"]))
+            .await?
+            .2
+    );
+    assert!(h.sys.calls().is_empty(), "the same list: nothing touched");
+
+    let raw = |kind, path: &str| folders::RawBlocked {
+        kind: Some(kind),
+        path: path.into(),
+        note: String::new(),
+    };
+    let (blocked, changed) = h
+        .web
+        .set_blocked_paths(
+            "example.com",
+            &[
+                raw(folders::BlockKind::Folder, "/private/"),
+                raw(folders::BlockKind::File, "/dump.sql"),
+            ],
+        )
+        .await?;
+    assert!(changed && blocked.len() == 2);
+    assert!(conf(&h).contains("location ^~ /private/ {\n        return 403;"));
+    assert!(conf(&h).contains("location = /dump.sql {\n        return 403;"));
+
+    let (apps, changed) = h
+        .web
+        .set_app_folders("example.com", &pairs(&["/blog"]))
+        .await?;
+    assert!(changed && apps.len() == 1);
+    assert!(conf(&h).contains("try_files $uri $uri/ /blog/index.php$is_args$args;"));
+
+    // Conflicts, whichever tool changes: nothing is written.
+    let before = conf(&h);
+    h.sys.clear_calls();
+    let e = h
+        .web
+        .put_folder("example.com", "/private/inner", "", false)
+        .await
+        .err();
+    assert_eq!(e.as_ref().and_then(code_of), Some(WebCode::PathConflict));
+    assert!(e.is_some_and(|e| e.to_string().starts_with("path_conflict: ")));
+    let e = h
+        .web
+        .set_app_folders("example.com", &pairs(&["/private/app"]))
+        .await
+        .err();
+    assert_eq!(e.as_ref().and_then(code_of), Some(WebCode::PathConflict));
+    let e = h
+        .web
+        .set_redirects(
+            "example.com",
+            &[RawRule {
+                kind: Some(RedirectKind::Prefix),
+                source: "/blog".into(),
+                target: "https://news.example/".into(),
+                ..RawRule::default()
+            }],
+        )
+        .await
+        .err();
+    assert_eq!(e.as_ref().and_then(code_of), Some(WebCode::PathConflict));
+    let e = h.web.put_folder("example.com", "/", "", false).await;
+    assert!(e.is_ok(), "the whole site may be protected: {e:?}");
+    h.web.remove_folder("example.com", "/").await?;
+    assert_eq!(
+        h.web
+            .set_blocked_paths("example.com", &[raw(folders::BlockKind::File, "/a/")])
+            .await
+            .err()
+            .map(|e| e.to_string().starts_with("invalid path")),
+        Some(true)
+    );
+    assert_eq!(conf(&h), before);
+
+    // Suspended: refused with the common code; reads work.
+    h.tenants.set_suspended("alice", true).await?;
+    for e in [
+        h.web.set_script_free("example.com", true, &[]).await.err(),
+        h.web.set_blocked_paths("example.com", &[]).await.err(),
+        h.web.set_app_folders("example.com", &[]).await.err(),
+    ] {
+        assert_eq!(
+            e.as_ref().and_then(code_of),
+            Some(WebCode::AccountSuspended)
+        );
+    }
+    assert_eq!(h.web.blocked_paths("example.com")?.len(), 2);
+    assert_eq!(h.web.app_folders("example.com")?.len(), 1);
+    h.tenants.set_suspended("alice", false).await?;
+    // Unknown sites.
+    assert!(matches!(
+        h.web.app_folders("nope.example"),
+        Err(Error::VHostNotFound(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_installer_sets_up_the_site_and_removal_takes_its_folder_back() -> Result<()> {
+    let h = php_harness().await;
+    h.web.set_script_free("example.com", false, &[]).await?;
+    assert!(h.web.app_installed(&d("example.com"), "/blog").await?);
+    let (on, _) = h.web.script_free("example.com")?;
+    assert!(on, "an installed WordPress gets the uploads rule");
+    assert_eq!(h.web.app_folders("example.com")?.len(), 1);
+    assert!(!h.web.app_installed(&d("example.com"), "/blog").await?);
+    // At the document root: no application folder.
+    assert!(!h.web.app_installed(&d("example.com"), "").await?);
+    assert_eq!(h.web.app_folders("example.com")?.len(), 1);
+    assert!(h.web.app_removed(&d("example.com"), "/blog").await?);
+    assert!(h.web.app_folders("example.com")?.is_empty());
+    assert!(!h.web.app_removed(&d("example.com"), "/blog").await?);
+    assert!(!h.web.app_removed(&d("gone.example"), "/blog").await?);
     Ok(())
 }

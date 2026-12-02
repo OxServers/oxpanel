@@ -278,19 +278,25 @@ fn render_site(b: &ServerBlock<'_>, logs: &str) -> Result<String> {
     if let Some(s) = tuning.send_timeout_secs {
         let _ = writeln!(timeouts, "        fastcgi_send_timeout {s}s;");
     }
-    let (index, tries, extra, php_len) = match (b.php_socket, b.app_socket) {
+    // Engine 0.5.0: the script-free rules go before the PHP location, and
+    // with it into every protected folder.
+    let script_rules = match (b.php_socket, b.web) {
+        (Some(_), Some(w)) => w.script_rules(),
+        _ => String::new(),
+    };
+    let (index, tries, php, app) = match (b.php_socket, b.app_socket) {
         (None, None) => (
             "index.html index.htm",
             "$uri $uri/ =404",
             no_php.to_owned(),
-            no_php.len(),
+            String::new(),
         ),
         (Some(sock), _) => {
             // `try_files` first: never hand FPM a script that does not exist
             // (the classic cgi.fix_pathinfo trap). $realpath_root, so FPM and
             // open_basedir see the same resolved path Nginx checked.
             let block = format!(
-                "
+                "{script_rules}
     location ~ \\.php$ {{
         try_files $uri =404;
         include fastcgi_params;
@@ -302,12 +308,11 @@ fn render_site(b: &ServerBlock<'_>, logs: &str) -> Result<String> {
 ",
                 safe_path_str(sock)?
             );
-            let n = block.len();
             (
                 "index.php index.html index.htm",
                 "$uri $uri/ /index.php$is_args$args",
                 block,
-                n,
+                String::new(),
             )
         }
         // Files that exist in the document root are served directly; every
@@ -315,8 +320,9 @@ fn render_site(b: &ServerBlock<'_>, logs: &str) -> Result<String> {
         (None, Some(sock)) => (
             "index.html index.htm",
             "$uri @app",
+            no_php.to_owned(),
             format!(
-                "{no_php}
+                "
     location @app {{
         proxy_pass http://unix:{}:;
         proxy_http_version 1.1;
@@ -331,7 +337,6 @@ fn render_site(b: &ServerBlock<'_>, logs: &str) -> Result<String> {
 ",
                 safe_path_str(sock)?
             ),
-            no_php.len(),
         ),
     };
     if let Some(body) = b
@@ -341,7 +346,7 @@ fn render_site(b: &ServerBlock<'_>, logs: &str) -> Result<String> {
         // A whole-site redirect: nothing of the tenant's is served.
         return Ok(format!("{logs}{body}"));
     }
-    let (server_level, tools) = web_parts(b, extra.get(..php_len).unwrap_or(no_php), tries)?;
+    let (server_level, tools) = web_parts(b, &php, tries)?;
     Ok(format!(
         "    root {root};
     index {index};
@@ -355,13 +360,31 @@ fn render_site(b: &ServerBlock<'_>, logs: &str) -> Result<String> {
         deny all;
         return 404;
     }}
-
+{WELL_KNOWN}
     location / {{
         try_files {tries};
     }}
-{extra}{tools}"
+{php}{app}{tools}"
     ))
 }
+
+/// Engine 0.5.0: `/.well-known/` (RFC 8615: `security.txt`, app and payment
+/// links, ...) is served from the document root as static files: never a
+/// script (not even its source), never a dot-file below it. A `^~` prefix,
+/// so neither the dot-file rule nor PHP applies; the ACME location (port
+/// 80) and the web tools' locations below it are longer and win.
+const WELL_KNOWN: &str = "
+    # Well-known files (security.txt, app links, ...): static files only.
+    location ^~ /.well-known/ {
+        location ~ \"^/[.]well-known/(.*/)?[.]\" {
+            return 404;
+        }
+        location ~ [.]php$ {
+            return 404;
+        }
+        try_files $uri =404;
+    }
+";
 
 /// The web tools' server-level lines and locations (none without them).
 fn web_parts(b: &ServerBlock<'_>, php: &str, tries: &str) -> Result<(String, String)> {
@@ -370,7 +393,11 @@ fn web_parts(b: &ServerBlock<'_>, php: &str, tries: &str) -> Result<(String, Str
     };
     Ok((
         w.server_level()?,
-        w.locations(crate::webtools::render::Handlers { php, tries })?,
+        w.locations(crate::webtools::render::Handlers {
+            php,
+            tries,
+            php_site: b.php_socket.is_some(),
+        })?,
     ))
 }
 

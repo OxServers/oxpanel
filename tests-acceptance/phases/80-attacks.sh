@@ -434,7 +434,7 @@ features_apps
 # ------------------------------------------------------------------ wrap up
 echo "-- wrap up"
 check "the victim's sites are still fine" victim_ok
-check "no drift after the whole phase" bash -c "oxpanel-ctl host reconcile | grep -q '^drifts=0$'"
+check "no drift after the whole phase" bash -c 'out="$(oxpanel-ctl host reconcile 2>&1)"; grep -q "^drifts=0$" <<<"$out" || { echo "$out"; exit 1; }'
 check "daemon still active" daemon_active
 check "no daemon errors in the journal" bash -c '! journalctl -b -u oxpanel-daemon -p err --no-pager | grep -q oxpanel-daemon'
 check "nginx -t still clean" nginx -t

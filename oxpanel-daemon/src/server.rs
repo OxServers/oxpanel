@@ -400,6 +400,7 @@ fn tenant_to(rec: &TenantRecord) -> pb::Tenant {
         sftp_password: rec.sftp_password,
         php_limits: (!rec.php_limits.is_empty())
             .then(|| essentials::php_limits_to(&rec.php_limits)),
+        minute_tasks: rec.minute_tasks,
     }
 }
 
@@ -447,6 +448,10 @@ fn vhost_to(rec: &VHostRecord) -> pb::VirtualHost {
         error_page_count: webtools::count(rec.web.error_pages.len()),
         protected_folder_count: webtools::count(rec.web.folders.len()),
         ip_block_count: webtools::count(rec.web.ip_block.len()),
+        wordpress_uploads_no_scripts: rec.web.wp_uploads_no_scripts,
+        script_free_folder_count: webtools::count(rec.web.script_free.len()),
+        blocked_path_count: webtools::count(rec.web.blocked.len()),
+        app_folder_count: webtools::count(rec.web.app_folders.len()),
     }
 }
 
@@ -2518,6 +2523,57 @@ impl OxPanelEngine for Engine {
         req: Request<pb::SetAppAutoUpdatesRequest>,
     ) -> Result<Response<pb::AppInstallation>, Status> {
         self.set_app_auto_updates_rpc(req).await
+    }
+
+    // --- Site fixes (engine 0.5.0) ---
+    async fn get_script_free_folders(
+        &self,
+        req: Request<pb::GetScriptFreeFoldersRequest>,
+    ) -> Result<Response<pb::ScriptFreeFolders>, Status> {
+        self.get_script_free_folders_rpc(req)
+    }
+
+    async fn set_script_free_folders(
+        &self,
+        req: Request<pb::SetScriptFreeFoldersRequest>,
+    ) -> Result<Response<pb::ScriptFreeFolders>, Status> {
+        self.set_script_free_folders_rpc(req).await
+    }
+
+    async fn get_blocked_paths(
+        &self,
+        req: Request<pb::GetBlockedPathsRequest>,
+    ) -> Result<Response<pb::BlockedPaths>, Status> {
+        self.get_blocked_paths_rpc(req)
+    }
+
+    async fn set_blocked_paths(
+        &self,
+        req: Request<pb::SetBlockedPathsRequest>,
+    ) -> Result<Response<pb::BlockedPaths>, Status> {
+        self.set_blocked_paths_rpc(req).await
+    }
+
+    async fn get_app_folders(
+        &self,
+        req: Request<pb::GetAppFoldersRequest>,
+    ) -> Result<Response<pb::AppFolders>, Status> {
+        self.get_app_folders_rpc(req)
+    }
+
+    async fn set_app_folders(
+        &self,
+        req: Request<pb::SetAppFoldersRequest>,
+    ) -> Result<Response<pb::AppFolders>, Status> {
+        self.set_app_folders_rpc(req).await
+    }
+
+    // --- Scheduled tasks on the minute (engine 0.5.0) ---
+    async fn set_tenant_task_limits(
+        &self,
+        req: Request<pb::SetTenantTaskLimitsRequest>,
+    ) -> Result<Response<pb::UpdateTenantResponse>, Status> {
+        self.set_tenant_task_limits_rpc(req).await
     }
 }
 

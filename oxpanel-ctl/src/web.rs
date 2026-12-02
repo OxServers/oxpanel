@@ -1,5 +1,7 @@
 //! `oxpanel-ctl web …`: a site's redirects, custom error pages,
-//! password-protected folders and IP blocker (engine 0.4.0).
+//! password-protected folders and IP blocker (engine 0.4.0); script-free
+//! folders, blocked paths and application folders (engine 0.5.0, in
+//! `web_folders.rs`).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -16,7 +18,7 @@ macro_rules! say {
     ($($arg:tt)*) => { emit(&format!($($arg)*)) };
 }
 
-type Client = OxPanelEngineClient<Channel>;
+pub(crate) type Client = OxPanelEngineClient<Channel>;
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum WebCmd {
@@ -81,6 +83,45 @@ pub(crate) enum WebCmd {
         /// Needed to block 0.0.0.0/0 or ::/0 (every visitor).
         #[arg(long)]
         block_everyone: bool,
+    },
+    /// Where scripts never run: the WordPress-uploads switch and the folders.
+    NoScripts { domain: String },
+    /// Replace them. `*.php` below any `wp-content/uploads/` is refused
+    /// unless --allow-wordpress-uploads; no --folder clears the list.
+    NoScriptsSet {
+        domain: String,
+        /// "PATH" or "PATH=note", e.g. --folder /files.
+        #[arg(long = "folder")]
+        folders: Vec<String>,
+        #[arg(long)]
+        allow_wordpress_uploads: bool,
+    },
+    /// Every site: is the WordPress-uploads switch on, and are there `*.php`
+    /// files in WordPress upload folders or script-free folders already?
+    /// With --apply, switch it on for every site that has it off.
+    NoScriptsAll {
+        #[arg(long)]
+        apply: bool,
+    },
+    /// The site's blocked folders and files (403 for everyone).
+    Blocked { domain: String },
+    /// Replace them (no --folder/--file clears the list).
+    BlockedSet {
+        domain: String,
+        /// "PATH" or "PATH=note": the folder and everything below it.
+        #[arg(long = "folder")]
+        folders: Vec<String>,
+        /// "PATH" or "PATH=note": exactly this file.
+        #[arg(long = "file")]
+        files: Vec<String>,
+    },
+    /// The site's application folders (their own index.php).
+    AppFolders { domain: String },
+    /// Replace them (no --folder clears the list), e.g. --folder /blog.
+    AppFoldersSet {
+        domain: String,
+        #[arg(long = "folder")]
+        folders: Vec<String>,
     },
 }
 
@@ -254,6 +295,13 @@ pub(crate) async fn run_web(c: &mut Client, cmd: WebCmd) -> Result<ExitCode, ton
         | WebCmd::FolderRemove { .. }
         | WebCmd::FolderUserSet { .. }
         | WebCmd::FolderUserRemove { .. } => return run_folders(c, cmd).await,
+        WebCmd::NoScripts { .. }
+        | WebCmd::NoScriptsSet { .. }
+        | WebCmd::NoScriptsAll { .. }
+        | WebCmd::Blocked { .. }
+        | WebCmd::BlockedSet { .. }
+        | WebCmd::AppFolders { .. }
+        | WebCmd::AppFoldersSet { .. } => return crate::web_folders::run(c, cmd).await,
         WebCmd::IpBlock { domain } => {
             print_ips(
                 &c.get_ip_blocklist(pb::GetIpBlocklistRequest { domain })

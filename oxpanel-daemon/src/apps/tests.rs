@@ -175,6 +175,57 @@ fn all_args(h: &Harness) -> String {
         .join(" ")
 }
 
+/// The site: scripts off in upload folders, the folder's front controller.
+fn site_is_set_up_for(h: &Harness, folder: &str) -> R {
+    let site = h
+        .ctx
+        .store
+        .load_vhost(&crate::validate::Domain::parse("example.com")?)?
+        .ok_or("site")?;
+    assert!(site.web.wp_uploads_no_scripts);
+    assert_eq!(
+        site.web
+            .app_folders
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect::<Vec<_>>(),
+        [folder]
+    );
+    let conf = std::fs::read_to_string(&site.config_path)?;
+    assert!(conf.contains(&format!(
+        "try_files $uri $uri/ {folder}/index.php$is_args$args;"
+    )));
+    Ok(())
+}
+
+/// Refused before anything is created: a folder the site blocks.
+async fn a_blocked_folder_cannot_take_an_application(h: &Harness) -> R {
+    let web = crate::webtools::WebToolsService::new(h.ctx.clone());
+    web.set_blocked_paths(
+        "example.com",
+        &[crate::webtools::folders::RawBlocked {
+            kind: Some(crate::webtools::folders::BlockKind::Folder),
+            path: "/private".into(),
+            note: String::new(),
+        }],
+    )
+    .await?;
+    let r = h.apps.install(request("private/wp")).await;
+    assert!(
+        matches!(
+            r,
+            Err(Error::Web {
+                code: crate::error::WebCode::PathConflict,
+                ..
+            })
+        ),
+        "{r:?}"
+    );
+    assert!(!h.docroot().join("private/wp").exists());
+    web.set_blocked_paths("example.com", &[]).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn install_end_to_end_places_the_release_as_planned() -> R {
     let h = harness().await;
@@ -186,6 +237,7 @@ async fn install_end_to_end_places_the_release_as_planned() -> R {
         "{job:?}"
     );
     assert_eq!(job.app_version, fixture::VERSION);
+    site_is_set_up_for(&h, "/blog")?;
     let blog = h.docroot().join("blog");
     for f in [
         "index.php",
@@ -325,6 +377,7 @@ async fn requests_that_cannot_succeed_are_refused_before_anything_is_created() -
     let mut r = request("x");
     r.domain = crate::validate::Domain::parse("static.example.com")?;
     assert_eq!(refused(h.apps.install(r).await), Some(AppCode::SiteNotPhp));
+    a_blocked_folder_cannot_take_an_application(&h).await?;
     let mut r = request("x");
     r.domain = crate::validate::Domain::parse("bob.example")?;
     assert!(
@@ -568,6 +621,16 @@ async fn removal_deletes_files_trashes_the_database_and_is_repeatable() -> R {
     std::fs::write(h.docroot().join("keep.html"), "mine")?;
     let (removed, trash) = h.apps.remove("alice", &id).await?;
     assert!(removed && !trash.is_empty());
+    let site = h
+        .ctx
+        .store
+        .load_vhost(&crate::validate::Domain::parse("example.com")?)?
+        .ok_or("site")?;
+    assert!(
+        site.web.app_folders.is_empty(),
+        "its front controller went too"
+    );
+    assert!(site.web.wp_uploads_no_scripts, "the upload rule stays");
     assert!(!h.docroot().join("blog").exists());
     assert!(h.docroot().join("keep.html").exists());
     assert!(!database_exists(&h, "alice_wp1") && !user_exists(&h, "alice_wp1"));

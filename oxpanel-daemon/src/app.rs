@@ -604,6 +604,7 @@ mod tests {
             sftp_keys: Vec::new(),
             sftp_password: false,
             php_limits: crate::php_settings::PhpLimits::default(),
+            minute_tasks: 0,
         }
     }
 

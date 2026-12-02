@@ -217,6 +217,20 @@ if [ "$OWNER" = 1 ]; then
   pebble_down
   sed -i "/^127.0.0.1 $MN\$/d" /etc/hosts
 fi
+# Engine 0.5.0 (site fixes): a site of the old engine keeps running scripts in
+# WordPress upload folders until the administrator switches it on; every
+# site's file gains the static /.well-known/ location at the first start.
+echo "-- site fixes: what the upgrade changes and what it leaves"
+as_user $T sh -c 'mkdir -p /home/upg1/phpsite/wp-content/uploads /home/upg1/phpsite/.well-known && echo "<?php echo \"RAN\";" > /home/upg1/phpsite/wp-content/uploads/old.php && echo upg-security > /home/upg1/phpsite/.well-known/security.txt'
+check "the old site keeps scripts in upload folders (its file as it was, but for /.well-known)" grep -qx 'wordpress_uploads=scripts-allowed' <(oxpanel-ctl web no-scripts php.upg.test)
+eventually "so the script there still runs" 20 1 http_body_is php.upg.test /wp-content/uploads/old.php RAN
+check "every site's file has the /.well-known/ location now" bash -c 'for f in /etc/nginx/oxpanel.d/{static,php,app}.upg.test.conf; do grep -q "location ^~ /.well-known/ {" "$f" || { echo "$f"; exit 1; }; done'
+eventually "a well-known file is served" 20 1 http_body_is php.upg.test /.well-known/security.txt upg-security
+out="$(oxpanel-ctl web no-scripts-all || true)"; echo "$out" | sed 's/^/    /'
+check "the host-wide check names the site and the script" bash -c 'grep -q "^site=php.upg.test tenant=upg1 php=true wordpress_uploads=scripts-allowed php_files=1 " <<<"$1" && grep -q "php_file phpsite/wp-content/uploads/old.php" <<<"$1"' _ "$out"
+check "--apply switches every old site on" bash -c 'oxpanel-ctl web no-scripts-all --apply | tail -1 | grep -q "switched_on=[1-9][0-9]* failed=0" && ! oxpanel-ctl web no-scripts-all | grep -q "wordpress_uploads=scripts-allowed"'
+eventually "now the script is refused" 20 1 bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: php.upg.test" http://127.0.0.1/wp-content/uploads/old.php)" = 403'
+check "the switch is on for the old site" grep -qx 'wordpress_uploads=no-scripts' <(oxpanel-ctl web no-scripts php.upg.test)
 check "the new host info shows the databases" bash -c 'oxpanel-ctl host info | grep -q "^database_engine=mariadb available=true"'
 check "an SFTP key can be added to the pre-existing tenant" bash -c "ssh-keygen -q -t ed25519 -N '' -f /root/acc/upg.key && oxpanel-ctl sftp add-key $T --key-file /root/acc/upg.key.pub --label upg | grep -q '^changed=true'"
 check "a database for it" oxpanel-ctl db create ${T}_shop --tenant $T

@@ -126,6 +126,7 @@ impl TenantService {
             sftp_keys: Vec::new(),
             sftp_password: false,
             php_limits: crate::php_settings::PhpLimits::default(),
+            minute_tasks: 0,
         };
         // Claim the name and uid *before* the irreversible step, so a crash
         // can never leave behind an account the daemon refuses to recognise.

@@ -18,7 +18,7 @@ use crate::db::DbService;
 use crate::error::{Error, Result};
 use crate::nginx::safe_path_str;
 use crate::records::{now_unix, DbEngine, DbState, TenantRecord};
-use crate::validate::{DbName, FilePath, Username};
+use crate::validate::{DbName, Domain, FilePath, Username};
 
 /// Attempts at a clean-up before it is left to the next start.
 const CLEANUP_TRIES: u32 = 3;
@@ -194,7 +194,20 @@ async fn run(
         j.app_version.clone_from(&version);
     });
 
-    // 5. Automatic updates, the installation ready.
+    // 5. The site: scripts never run in WordPress upload folders, and an
+    // installation in a folder gets its own front controller (pretty links).
+    let domain = try_step!(Domain::parse(&job.domain).map_err(Failure::from));
+    let url_path = if job.path.is_empty() {
+        String::new()
+    } else {
+        format!("/{}", job.path)
+    };
+    try_step!(crate::webtools::WebToolsService::new(svc.ctx.clone())
+        .app_installed(&domain, &url_path)
+        .await
+        .map_err(Failure::from));
+
+    // 6. Automatic updates, the installation ready.
     let iid = try_step!(InstallationId::parse(&job.installation).map_err(Failure::from));
     let Ok(Some(mut inst)) = svc.store.load_installation(&iid) else {
         return Err(Vanished);

@@ -68,6 +68,16 @@ pub struct TenantRecord {
         skip_serializing_if = "crate::php_settings::PhpLimits::is_empty"
     )]
     pub php_limits: crate::php_settings::PhpLimits,
+    /// How many of the tenant's scheduled tasks may run every minute on the
+    /// minute (`SetTenantTaskLimits`, engine 0.5.0); 0: none beyond what
+    /// the host's minimum interval allows. Not written while 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub minute_tasks: u32,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if signature
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// One SSH public key of a tenant. Everything in here is public.
@@ -1050,6 +1060,7 @@ mod tests {
             sftp_keys: Vec::new(),
             sftp_password: false,
             php_limits: crate::php_settings::PhpLimits::default(),
+            minute_tasks: 0,
         }
     }
 

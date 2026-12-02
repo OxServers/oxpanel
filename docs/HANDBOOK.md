@@ -2044,6 +2044,81 @@ files it placed and moves its database into the database trash (restorable for
 `OXPANEL_DB_TRASH_DAYS`). WordPress folders the engine did not install are
 listed with `--found` and never touched.
 
+### 9.8 Sites moved from Apache: upload folders, blocked paths, application folders, Laravel (engine 0.5.0)
+
+Nginx never reads `.htaccess`. What those files did for the usual moved
+sites is a per-site setting here (the panel shows them; `oxpanel-ctl web …`
+for an operator). Each change is checked with `nginx -t` and reloaded like
+the other web tools (§9.5); a path one tool uses that another tool would
+take requests away from is refused with `path_conflict`.
+
+```sh
+# Scripts never run in WordPress upload folders (on for new sites) and in folders of your choice.
+sudo oxpanel-ctl web no-scripts example.com
+sudo oxpanel-ctl web no-scripts-set example.com --folder /files      # keeps the WordPress switch on
+# Folders and files nobody may fetch (403), what "Deny from all" did.
+sudo oxpanel-ctl web blocked-set example.com --folder /backups --folder /wp-content/wflogs --file /debug.log
+# A PHP application in a folder: its own index.php for what is not a file (pretty links).
+sudo oxpanel-ctl web app-folders-set example.com --folder /blog
+```
+
+- **Upload folders.** A request for `*.php` below any `wp-content/uploads/`
+  (at the root or in a folder) and below a script-free folder answers 403
+  and never reaches PHP; images and other files there are served as before.
+  Sites created from 0.5.0 on start with it on, and the one-click WordPress
+  installer turns it on; **sites that existed before the upgrade keep
+  running scripts there until you switch them** (see §12, 0.4.0 to 0.5.0).
+  `sudo oxpanel-ctl web no-scripts-all` lists every site with its switch and
+  the `*.php` files already lying in such folders (searched as the account);
+  look at those files first (most are web shells), then
+  `sudo oxpanel-ctl web no-scripts-all --apply`.
+- **Blocked paths.** A folder blocks itself and everything below it, a file
+  exactly that path. Not possible: name or extension patterns
+  (`<FilesMatch "\.(sql|log)$">`); block the folder that holds such files.
+- **Application folders.** Only on PHP sites. The one-click installer sets
+  the folder of a folder installation and removes it with the installation.
+  For WordPress moved into a folder, set it by hand; then permalinks work.
+- **`/.well-known/`** files (`security.txt`, app links) are served as plain
+  files on every site; never a script, never a dot-file below it.
+
+**A moved WordPress site** (document root `public_html`, WordPress in
+`/blog`, a security plugin that had `Deny from all` in `wp-content/wflogs`
+and `wp-content/backups`):
+
+```sh
+sudo oxpanel-ctl vhost set example.com --tenant alice --alias www.example.com --php
+sudo oxpanel-ctl web no-scripts example.com            # wordpress_uploads=no-scripts (new site)
+sudo oxpanel-ctl web app-folders-set example.com --folder /blog
+sudo oxpanel-ctl web blocked-set example.com --folder /blog/wp-content/wflogs --folder /blog/wp-content/backups
+```
+
+**A moved Laravel site** (application in `web/app.example.com`, document
+root its `public/`, the scheduler every minute):
+
+```sh
+sudo oxpanel-ctl vhost set app.example.com --tenant bob --root web/app.example.com/public --php
+sudo oxpanel-ctl task minute-limit bob 1               # staff: one task on the minute for this account
+sudo oxpanel-ctl task set bob scheduler --php web/app.example.com/artisan --arg schedule:run \
+    --schedule "every 1m" --on-the-minute
+```
+
+Nothing else is needed for Laravel on SELinux (checked on an enforcing host
+by acceptance phase 26, zero denials): PHP-FPM runs in `httpd_t` with
+`httpd_unified` on, which lets it write the account's web content above the
+document root — `bootstrap/cache` (labelled `httpd_user_content_t` by the
+policy's rules for `~/web`) and `storage/logs` (`httpd_user_ra_content_t`:
+create, append, rename, truncate and delete all work); `open_basedir` is the
+whole home, so the application above `public/` is readable; `artisan` runs as
+the account from a task, and files either side creates suit the other.
+
+**Tasks on the minute.** The host minimum (`OXPANEL_TASK_MIN_INTERVAL_MINUTES`,
+default 5) and the random start delay of every task stay as they are for
+everyone. A task "on the minute" runs every minute at second 0 (what
+Laravel's `schedule:run` needs: it runs only what is due in the minute it
+starts in); an account may have as many as staff allow it with `task
+minute-limit` (0 to 10; 0 by default). `DB_HOST=localhost` (not `127.0.0.1`)
+in the application's `.env`: MariaDB listens on its socket only.
+
 ## 10. Troubleshooting
 
 | Symptom | Cause / fix |
@@ -2292,6 +2367,24 @@ switched on). XFS hosts see no change: the same commands, the same output.
 The acceptance rig proves the upgrade from 0.4.0 on both: `INSTALL=upgrade
 OLD_REF=v0.4.0` (XFS) and with `ROOTFS=ext4` (the old engine on an ext4 root,
 then quotas switched on and a limit given to an account the old engine made).
+
+**0.4.0 to 0.5.0 — site fixes** (§9.8). What the upgrade changes by
+itself: at the first start of the new engine every site's Nginx file gains
+one location, `/.well-known/` served as static files (files customers put
+there were answered 404 before). What it does **not** change: sites that
+existed before keep running `*.php` in WordPress upload folders (their
+records have no switch, which reads as off), so no site's behaviour changes
+unannounced; tasks keep their schedules and random delays. After the
+upgrade, once:
+
+```sh
+sudo oxpanel-ctl web no-scripts-all             # every site: the switch, and *.php already in upload folders
+# look at the files it lists (as the account, e.g. through the panel's file manager); then
+sudo oxpanel-ctl web no-scripts-all --apply     # switch it on for every site that has it off
+```
+
+Panel 0.5.0 keeps working against the engine (it does not show the new
+tools); `ConfigureVirtualHost` keeps them.
 
 **Uninstall the engine, keep the tenants:** `sudo ./install.sh --uninstall` (asks first;
 `--yes` to skip the question). It removes the engine package (and the panel package, if
