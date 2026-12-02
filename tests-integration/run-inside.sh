@@ -984,7 +984,9 @@ if grep -q ' disk_quota=true ' <(oxpanel-ctl host info); then
   info_line="$(oxpanel-ctl host info | grep '^disk_quota_detail=')"; echo "$info_line"
   check "create tenant quotaa with 5M / 200 files" grep -q '^created=true' <(oxpanel-ctl tenant create quotaa --disk 5M --inodes 200)
   QUID="$(id -u quotaa)"; QFS="$(findmnt -no TARGET -T /home)"
-  check "the kernel holds the limit" bash -c 'xfs_quota -x -c "report -u -n -N -b -i -L $1 -U $1" "$2" | grep -qE "^#$1 +[0-9]+ +5120 +5120 .* 200 +200 "' _ "$QUID" "$QFS"
+  # ext4: xfs_quota in its mode for other file systems (-f), as the engine runs it.
+  QXF=""; [ "$(findmnt -no FSTYPE -T /home)" = ext4 ] && QXF=-f
+  check "the kernel holds the limit" bash -c 'xfs_quota $3 -x -c "report -u -n -N -b -i -L $1 -U $1" "$2" | grep -qE "^#$1 +[0-9]+ +5120 +5120 .* 200 +200 "' _ "$QUID" "$QFS" "$QXF"
   check "writing beyond the limit fails with EDQUOT" bash -c 'as_out="$(setpriv --reuid=quotaa --regid=quotaa --clear-groups -- dd if=/dev/zero of=/home/quotaa/big bs=1M count=8 2>&1)"; rc=$?; echo "$as_out" | tail -1; test $rc -ne 0 && grep -q "Disk quota exceeded" <<<"$as_out"'
   check "usage comes from the quota system and is at the limit" bash -c 'u="$(oxpanel-ctl tenant usage quotaa | sed -n "s/.* disk_usage=\([0-9]*\).*/\1/p")"; test "$u" -ge $((4 << 20)) && test "$u" -le $((5 << 20))'
   # Only the inode limit now (a shell redirection error would end `sh` itself, hence touch).
@@ -1004,7 +1006,7 @@ if grep -q ' disk_quota=true ' <(oxpanel-ctl host info); then
     rm -rf "$QDIR"
   fi
   check "dropping the limit" grep -q '^changed=true' <(oxpanel-ctl tenant set-limits quotaa)
-  check "the kernel limit is gone" bash -c '! xfs_quota -x -c "report -u -n -N -b -i -L $1 -U $1" "$2" | grep -qE "^#$1 +[0-9]+ +[1-9]"' _ "$QUID" "$QFS"
+  check "the kernel limit is gone" bash -c '! xfs_quota $3 -x -c "report -u -n -N -b -i -L $1 -U $1" "$2" | grep -qE "^#$1 +[0-9]+ +[1-9]"' _ "$QUID" "$QFS" "$QXF"
   check "delete quotaa" grep -q '^deleted=true' <(oxpanel-ctl tenant delete quotaa --remove-home)
 else
   echo "info - $(oxpanel-ctl host info | grep '^disk_quota_detail=')"
@@ -1786,8 +1788,10 @@ PY
     oxpanel-ctl db create lcq_big --tenant lcq >/dev/null
     rootsql "CREATE TABLE lcq_big.b (x LONGBLOB) ENGINE=InnoDB; INSERT INTO lcq_big.b VALUES (REPEAT('x', 4194304)), (REPEAT('y', 4194304))"
     LQUID="$(id -u lcq)"; LQFS="$(findmnt -no TARGET -T /home)"
+    LQXF=""; [ "$(findmnt -no FSTYPE -T /home)" = ext4 ] && LQXF=-f
     # KiB charged to the uid on the file system holding the homes.
-    lq_used() { xfs_quota -x -c "report -u -n -N -b -L $LQUID -U $LQUID" "$LQFS" | awk -v u="#$LQUID" '$1 == u { print $2 }'; }
+    # shellcheck disable=SC2086
+    lq_used() { xfs_quota $LQXF -x -c "report -u -n -N -b -L $LQUID -U $LQUID" "$LQFS" | awk -v u="#$LQUID" '$1 == u { print $2 }'; }
     check "8 MiB of data in a database of a tenant limited to 2 MiB" test "$(rootsql "SELECT COUNT(*) FROM lcq_big.b")" = 2
     check "the tenant's quota does not count its database" test "$(lq_used)" -lt 1024
     # The trash cap defaults to the disk limit: 2 MiB cannot hold this database.

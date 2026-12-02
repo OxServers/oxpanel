@@ -21,7 +21,15 @@ check "SFTP login works after reboot" bash -c 'echo "get public_html/index.html 
 printf '#!/bin/sh\ncat /root/acc/boot_sftp_pw\n' > boot_askpass; chmod 700 boot_askpass
 check "SFTP password login works after reboot" bash -c 'for i in $(seq 1 30); do echo pwd | SSH_ASKPASS=/root/acc/boot_askpass SSH_ASKPASS_REQUIRE=force setsid -w sftp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o PubkeyAuthentication=no -o PreferredAuthentications=password -o BatchMode=no -b - bootb@127.0.0.1 2>/dev/null | grep -q "/home/bootb" && exit 0; sleep 1; done; exit 1'
 if grep -q ' disk_max=67108864 ' tenants.pre; then
-  check "bootb's disk limit is enforced after reboot" bash -c 'u=$(id -u bootb); xfs_quota -x -c "report -u -n -N -b -L $u -U $u" "$(findmnt -no TARGET -T /home)" | grep -qE "^#$u +[0-9]+ +65536 +65536 "'
+  # ext4: xfs_quota -f, and the quotas must have been switched on again by the boot itself.
+  check "bootb's disk limit is enforced after reboot" bash -c 'u=$(id -u bootb); f=""; [ "$(findmnt -no FSTYPE -T /home)" = ext4 ] && f=-f; xfs_quota $f -x -c "report -u -n -N -b -L $u -U $u" "$(findmnt -no TARGET -T /home)" | grep -qE "^#$u +[0-9]+ +65536 +65536 "'
+  check "the engine reports disk quotas enforced after reboot" bash -c 'oxpanel-ctl host info | grep -q " disk_quota=true "'
+  if [ "$(findmnt -no FSTYPE -T /home)" = ext4 ]; then
+    check "ext4: quotaon.service switched them on at boot" systemctl -q is-active quotaon.service
+    check "ext4: the boot did not run quotacheck (journalled quotas)" bash -c '! systemctl -q is-failed systemd-quotacheck.service'
+    check "ext4: a write as bootb beyond 64 MiB fails after reboot" bash -c 'out="$(setpriv --reuid=bootb --regid=bootb --clear-groups -- dd if=/dev/zero of=/home/bootb/over bs=1M count=80 2>&1)"; rc=$?; rm -f /home/bootb/over; test $rc -ne 0 && grep -q "Disk quota exceeded" <<<"$out"'
+    check "ext4: no AVC denial before auditd started either (kernel log)" bash -c '! journalctl -b -k --no-pager | grep -q "avc:  denied"'
+  fi
 fi
 eventually "the scheduled task's timer came back by itself after reboot" 60 0.5 systemctl -q is-active oxpanel-task-boota-nightly.timer
 check "the task runs after reboot, as the tenant" bash -c 'oxpanel-ctl task run boota nightly | grep -q "^started=true" && for i in $(seq 1 100); do oxpanel-ctl task log boota nightly | grep -q "task-42 $(id -u boota)" && exit 0; sleep 0.2; done; exit 1'

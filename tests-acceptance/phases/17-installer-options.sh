@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Phase 17 — installer options that the main run does not use (installer mode):
 # the answers file, the panel account hook, DNS hosting, email, and the /etc/fstab variant of the disk
-# quota change (on a loopback XFS image that stands in for a separate /home).
+# quota change (on a loopback XFS image that stands in for a separate /home), and the same on ext4
+# (journalled quota files, and a file system with the ext4 quota feature): switched on live.
 cd "$(dirname "$0")/.."; source phases/lib.sh
 echo "== phase 17: installer options"
 INST="bash release/install.sh --yes"
@@ -11,6 +12,10 @@ cleanup() {
   userdel panelapi >/dev/null 2>&1 || true
   sed -i '/^# BEGIN oxpanel-installer/,/^# END oxpanel-installer/d' $ENVF
   umount /mnt/xt >/dev/null 2>&1 || true
+  [ -n "${EBUSY:-}" ] && kill "$EBUSY" 2>/dev/null
+  umount /mnt/et >/dev/null 2>&1; umount /mnt/eq >/dev/null 2>&1; rm -f /var/et.img /var/eq.img
+  sed -i '\#^/mnt/e[tq]/aquota.user$#d' /var/lib/oxpanel-installer/quota-files 2>/dev/null
+  rm -f /etc/systemd/system/systemd-quotacheck.service.d/50-oxpanel-quota.conf
   [ -f /root/acc/fstab.keep ] && cp -p /root/acc/fstab.keep /etc/fstab
   systemctl daemon-reload; systemctl restart oxpanel-daemon; rm -f /var/xt.img /etc/fstab.oxpanel-installer.bak
   systemctl stop oxpanel-dns >/dev/null 2>&1 || true
@@ -120,5 +125,56 @@ check "a second run does not edit fstab again" bash -c "$INST --quota --no-reboo
 check "the fstab line has uquota exactly once" bash -c '[ "$(grep -o uquota /etc/fstab | wc -l)" = 1 ]'
 check "remounting picks the quota up (what the installer told the operator)" bash -c 'umount /mnt/xt && mount /mnt/xt && findmnt -no OPTIONS /mnt/xt | tr , "\n" | grep -qx usrquota'
 check "then the installer reports quotas active on it" bash -c "$INST --quota --home-base /mnt/xt --only quota 2>&1 | grep -q 'user quotas are active on /mnt/xt'"
+# --- ext4: a separate ext4 file system holding the homes, in use while quotas are switched on
+cp -p /etc/fstab /root/acc/fstab.before-ext4
+truncate -s 300M /var/et.img && mkfs.ext4 -q -F /var/et.img && mkdir -p /mnt/et
+echo '/var/et.img /mnt/et ext4 loop 0 0' >> /etc/fstab
+systemctl daemon-reload
+check "mount the stand-in ext4 /home" mount /mnt/et
+check "it is ext4 without quota options" bash -c '[ "$(findmnt -no FSTYPE /mnt/et)" = ext4 ] && ! findmnt -no OPTIONS /mnt/et | grep -q quota'
+( exec 3>>/mnt/et/busy.log; while :; do date +%s.%N >&3; sleep 0.05; done ) &
+EBUSY=$!
+$INST --quota --no-reboot --home-base /mnt/et --only quota > opt-ext4.log 2>&1; rc=$?
+tail -14 opt-ext4.log
+check "install.sh --quota --home-base on ext4 finished" test "$rc" = 0
+check "no reboot needed" bash -c 'grep -q "reboot_required=no" opt-ext4.log && ! grep -q "REBOOT NEEDED" opt-ext4.log'
+check "the fstab line gained the journalled quota options" bash -c 'grep -E "^/var/et.img /mnt/et ext4 loop,usrjquota=aquota.user,jqfmt=vfsv1 " /etc/fstab'
+check "the other fstab lines are unchanged" bash -c 'diff <(grep -v et.img /etc/fstab) <(grep -v et.img /root/acc/fstab.before-ext4)'
+check "it was remounted live (the writer kept its open file)" bash -c 'kill -0 $1 && findmnt -no OPTIONS /mnt/et | tr , "\n" | grep -qx usrjquota=aquota.user' _ "$EBUSY"
+check "the quota file is quota_db_t" bash -c 'stat -c %C /mnt/et/aquota.user | grep -q ":quota_db_t:"'
+check "user quotas are on in the kernel" bash -c 'quotaon -p -u /mnt/et | grep -q " is on$" && xfs_quota -f -x -c "state -u" /mnt/et | grep -q "Enforcement: ON"'
+check "they are enforced: a 1 MiB limit for nobody" bash -c 'mkdir -p /mnt/et/nb && chown nobody /mnt/et/nb && xfs_quota -f -x -c "limit -u bhard=1024k $(id -u nobody)" /mnt/et && ! setpriv --reuid=nobody --regid=nobody --clear-groups -- dd if=/dev/zero of=/mnt/et/nb/x bs=1M count=3 2>/dev/null; rc=$?; xfs_quota -f -x -c "limit -u bhard=0 $(id -u nobody)" /mnt/et; rm -rf /mnt/et/nb; exit $rc'
+check "the boot-time quotacheck is skipped unless forced" grep -q '^ConditionKernelCommandLine=quotacheck.mode=force' /etc/systemd/system/systemd-quotacheck.service.d/50-oxpanel-quota.conf
+check "a second run changes nothing" bash -c "$INST --quota --home-base /mnt/et --only quota 2>&1 | tee /dev/stderr | grep -q '^RESULT: ok changes=0 '"
+check "and says quotas are active" bash -c "$INST --quota --home-base /mnt/et --only quota 2>&1 | grep -q 'user quotas are active on /mnt/et (ext4)'"
+check "a wrong label is repaired (it would keep quotas off at boot)" bash -c "chattr -i /mnt/et/aquota.user; chcon -t etc_runtime_t /mnt/et/aquota.user && $INST --quota --home-base /mnt/et --only quota 2>&1 | grep -q 'labelled quota_db_t' && stat -c %C /mnt/et/aquota.user | grep -q ':quota_db_t:' && quotaon -p -u /mnt/et | grep -q ' is on$'"
+kill "$EBUSY"; wait "$EBUSY" 2>/dev/null; EBUSY=""
+check "the writer never stopped for more than 2 s" bash -c 'awk "NR>1 && \$1-p>2 {bad=1} {p=\$1} END {exit bad}" /mnt/et/busy.log'
+# Another tool's quota file on a fresh ext4 file system at the same place.
+umount /mnt/et; sed -i '/et.img/d' /etc/fstab; mkfs.ext4 -q -F /var/et.img
+sed -i '\#^/mnt/et/aquota.user$#d' /var/lib/oxpanel-installer/quota-files
+echo '/var/et.img /mnt/et ext4 loop 0 0' >> /etc/fstab; systemctl daemon-reload; mount /mnt/et
+echo theirs > /mnt/et/aquota.user
+$INST --quota --home-base /mnt/et --only quota > opt-ext4-theirs.log 2>&1; rc=$?
+tail -3 opt-ext4-theirs.log
+check "a quota file OxPanel did not create is refused, not overwritten" bash -c '[ "$1" != 0 ] && grep -q "OxPanel did not create it" opt-ext4-theirs.log && [ "$(cat /mnt/et/aquota.user)" = theirs ]' _ "$rc"
+check "and nothing was changed (fstab, mount)" bash -c '! grep -q "et.img.*quota" /etc/fstab && ! findmnt -no OPTIONS /mnt/et | grep -q quota'
+umount /mnt/et
+
+# The ext4 quota feature (an operator who enabled it offline): only usrquota, no quota file.
+truncate -s 300M /var/eq.img && mkfs.ext4 -q -F -O quota /var/eq.img && mkdir -p /mnt/eq
+echo '/var/eq.img /mnt/eq ext4 loop 0 0' >> /etc/fstab
+systemctl daemon-reload
+check "mount an ext4 file system that has the quota feature" bash -c 'mount /mnt/eq && tune2fs -l "$(findmnt -no SOURCE /mnt/eq)" | grep -i "^Filesystem features" | grep -qw quota'
+$INST --quota --no-reboot --home-base /mnt/eq --only quota > opt-ext4q.log 2>&1; rc=$?
+tail -8 opt-ext4q.log
+check "install.sh --quota on it finished, no reboot" bash -c '[ "$1" = 0 ] && grep -q "reboot_required=no" opt-ext4q.log' _ "$rc"
+check "the fstab line gained only usrquota, and no quota file was made" bash -c 'grep -Eq "^/var/eq.img /mnt/eq ext4 loop,usrquota " /etc/fstab && test ! -e /mnt/eq/aquota.user'
+check "user quotas are on" bash -c 'quotaon -p -u /mnt/eq | grep -q " is on$"'
+check "a fresh mount switches them on by itself (what the boot does)" bash -c 'umount /mnt/eq && mount /mnt/eq && quotaon -p -u /mnt/eq | grep -q " is on$" || { quotaon -p -u /mnt/eq; dmesg | tail -3; exit 1; }'
+check "a second run changes nothing" bash -c "$INST --quota --home-base /mnt/eq --only quota 2>&1 | grep -q '^RESULT: ok changes=0 '"
+umount /mnt/eq
+cp -p /root/acc/fstab.before-ext4 /etc/fstab; systemctl daemon-reload
+
 n=$(avc_count); if [ "$n" = 0 ]; then ok "zero AVC denials"; else avc_dump; fail "$n AVC denial(s)"; fi
 phase_end

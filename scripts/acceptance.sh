@@ -9,17 +9,26 @@
 #   INSTALL=upgrade OLD_REF=v0.3.1 PANEL_RPM=… OLD_PANEL_RPM=… make acceptance   also old panel -> new panel
 #   INSTALL=upgrade make acceptance      hand-install the 0.2.0 RPM (OLD_REF, default v0.2.0), create
 #                                        tenants and sites, then upgrade with the release's install.sh
+#   ROOTFS=ext4 INSTALL=installer make acceptance   the VM's root (holding /home) becomes ext4 first
+#                                        (phase 05), the commonest VPS layout; phase 14 proves disk limits there
 #   KEEP=1 make acceptance               leave the VM running afterwards
 #   PHASES="30 60" SOAK_N=50 GIT_REF=<branch|sha> TARGET=user@host I_UNDERSTAND=1 …
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RIG="${OXPANEL_RIG_IMAGE:-localhost/oxpanel-rig:alma9}"
 DEV="${OXPANEL_DEV_IMAGE:-localhost/oxpanel-dev:alma9}"
-export INSTALL="${INSTALL:-git}" KEEP="${KEEP:-0}" ACCEL="${ACCEL:-kvm}" TARGET="${TARGET:-}" CONTINUE="${CONTINUE:-0}"
-case "${INSTALL:-git}" in
-  installer) DEFAULT_PHASES="10 15 16 17 18 20 22 23 24 30 40 50 60 70 80 90 95";;
-  upgrade) DEFAULT_PHASES="10 12 18 20 30";;
-  product) DEFAULT_PHASES="10 25 20 30 60 95";;
+export ROOTFS="${ROOTFS:-xfs}" INSTALL="${INSTALL:-git}" KEEP="${KEEP:-0}" ACCEL="${ACCEL:-kvm}" TARGET="${TARGET:-}" CONTINUE="${CONTINUE:-0}"
+case "${ROOTFS:-xfs}:${INSTALL:-git}" in
+  # The ext4 root (phase 05 makes it, phase 14 proves disk limits on it, phase 60 across a reboot).
+  ext4:installer) DEFAULT_PHASES="05 10 14 20 30 60 95";;
+  ext4:upgrade) DEFAULT_PHASES="05 10 12 14 20 30 60";;
+  ext4:*) DEFAULT_PHASES="05 10 14 20 30 60";;
+esac
+case "${ROOTFS:-xfs}:${INSTALL:-git}" in
+  ext4:*) ;;
+  *:installer) DEFAULT_PHASES="10 15 16 17 18 20 22 23 24 30 40 50 60 70 80 90 95";;
+  *:upgrade) DEFAULT_PHASES="10 12 18 20 30";;
+  *:product) DEFAULT_PHASES="10 25 20 30 60 95";;
   *) DEFAULT_PHASES="10 15 18 20 22 23 24 30 40 50 60 70 80 90";;
 esac
 export PHASES="${PHASES:-$DEFAULT_PHASES}" SOAK_N="${SOAK_N:-20}" I_UNDERSTAND="${I_UNDERSTAND:-0}" REFRESH_IMAGE="${REFRESH_IMAGE:-0}"
@@ -85,7 +94,7 @@ esac
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"; OUT="$ROOT/dist/acceptance/$STAMP"; mkdir -p "$OUT"; ln -sfn "$STAMP" "$ROOT/dist/acceptance/latest"
 ARGS=(--security-opt label=disable -v "$ROOT:/work:ro" -v oxpanel-images:/cache -v "$OUT:/out"
-      -e INSTALL -e KEEP -e ACCEL -e TARGET -e CONTINUE -e PHASES -e SOAK_N -e I_UNDERSTAND -e REFRESH_IMAGE
+      -e ROOTFS -e INSTALL -e KEEP -e ACCEL -e TARGET -e CONTINUE -e PHASES -e SOAK_N -e I_UNDERSTAND -e REFRESH_IMAGE
       -e GIT_URL -e GIT_REF -e VM_CPUS -e VM_MEM -e PHASE_TIMEOUT -e INSTALL_TIMEOUT -e TARGET_PORT)
 [ -z "$TARGET" ] && [ "$ACCEL" = kvm ] && ARGS+=(--device /dev/kvm)
 if [ -n "${TARGET_KEY:-}" ]; then ARGS+=(-v "$TARGET_KEY:/target-key:ro" -e TARGET_KEY=/target-key); fi

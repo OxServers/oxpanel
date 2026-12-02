@@ -61,6 +61,13 @@ eventually "static site answers" 20 1 http_body_is static.upg.test / static-old
 eventually "PHP site answers" 20 1 http_body_is php.upg.test / php-old
 eventually "Node.js site answers" 20 1 http_body_is app.upg.test / node-old
 
+if [ "$(findmnt -no FSTYPE -T /home)" = ext4 ]; then
+  # ROOTFS=ext4: the old engine could not give disk limits there; phase 14
+  # switches quotas on after the upgrade and gives this account one.
+  info "the old engine on ext4: $(oxpanel-ctl host info | grep '^disk_quota_detail=')"
+  check "the old engine reports no disk quotas on the ext4 root" bash -c 'oxpanel-ctl host info | grep -q " disk_quota=false "'
+  check "an account made by the old engine, kept for phase 14 (upgq)" oxpanel-ctl tenant create upgq --memory 256M
+fi
 UID_BEFORE=$(oxpanel-ctl tenant get $T | sed -n 's/.* uid=\([0-9]*\).*/\1/p' | head -1)
 info "tenant $T uid=$UID_BEFORE"
 oxpanel-ctl vhost list --tenant $T > vhosts.before
@@ -220,6 +227,9 @@ check "a database of it goes to the trash and comes back under a new name" bash 
 check "a scheduled task for the pre-existing tenant" bash -c "oxpanel-ctl task set $T nightly --node apps/app.upg.test/app.js --schedule 'daily 04:00' | grep -q '^changed=true' && systemctl -q is-enabled oxpanel-task-$T-nightly.timer"
 check "the old sites are still fine after those" bash -c 'curl -s -H "Host: static.upg.test" http://127.0.0.1/ | grep -qx static-old'
 check "a second run of the installer changes nothing" bash -c 'bash release/install.sh --yes 2>&1 | grep -q "^RESULT: ok changes=0 "'
+if [ "$(findmnt -no FSTYPE -T /home)" = ext4 ]; then
+  check "ext4: the upgrade alone does not switch quotas on, and the engine says how" bash -c 'oxpanel-ctl host info | grep -q " disk_quota=false " && oxpanel-ctl host info | grep -q "^disk_quota_detail=.*(ext4).*install.sh --quota"'
+fi
 
 # ---- clean up what this phase made: the pre-existing tenant goes in one step
 check "the upgraded tenant is deleted with everything it has (cascade)" bash -c "oxpanel-ctl tenant delete $T --cascade --confirm $T --wait | grep -q 'kind=JOB_KIND_DELETE_TENANT .* state=JOB_STATE_SUCCEEDED'"

@@ -10,6 +10,7 @@ OUT="${OUT:-/out}"; CACHE="${CACHE:-/cache}"
 INSTALL="${INSTALL:-git}"; PHASES="${PHASES:-10 15 20 24 30 40 50 60 70 80 90}"; SOAK_N="${SOAK_N:-20}"
 ACCEL="${ACCEL:-kvm}"; CONTINUE="${CONTINUE:-0}"; KEEP="${KEEP:-0}"; REFRESH_IMAGE="${REFRESH_IMAGE:-0}"
 GIT_URL="${GIT_URL:-}"; GIT_REF="${GIT_REF:-}"; RPM_DIR="${RPM_DIR:-/work/dist/rpms}"
+ROOTFS="${ROOTFS:-xfs}"
 TARGET="${TARGET:-}"; TARGET_PORT="${TARGET_PORT:-22}"; TARGET_KEY="${TARGET_KEY:-}"; I_UNDERSTAND="${I_UNDERSTAND:-0}"
 SSH_PORT="${SSH_PORT:-2222}"; HTTP_PORT="${HTTP_PORT:-8080}"; PANEL_HTTPS_PORT="${PANEL_HTTPS_PORT:-8443}"; SITES_HTTPS_PORT="${SITES_HTTPS_PORT:-8444}"
 PHASE_TIMEOUT="${PHASE_TIMEOUT:-900}"; INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-2400}"
@@ -68,6 +69,13 @@ provision() {
   local cpus mem
   if [ "$INSTALL" = git ]; then cpus="${VM_CPUS:-4}"; mem="${VM_MEM:-4096}"; else cpus="${VM_CPUS:-2}"; mem="${VM_MEM:-2048}"; fi
   qemu-img create -q -f qcow2 -b "$CACHE/base.qcow2" -F qcow2 "$RUN/disk.qcow2" 20G
+  # ROOTFS=ext4: a second, empty disk that phase 05 makes the ext4 root file system.
+  local extra_disk=""
+  if [ "$ROOTFS" = ext4 ]; then
+    qemu-img create -q -f qcow2 "$RUN/ext4root.qcow2" 20G
+    # After the boot disk and the seed (an explicit -device would take the first boot slot).
+    extra_disk="-drive file=$RUN/ext4root.qcow2,if=virtio,format=qcow2,cache=unsafe"
+  fi
   ssh-keygen -q -t ed25519 -N '' -C oxpanel-acceptance -f "$KEY"
   local pub; pub="$(cat "$KEY.pub")"
   mkdir -p "$RUN/seed"
@@ -97,7 +105,7 @@ provision() {
     -device virtio-rng-pci \
     -drive "file=$RUN/disk.qcow2,if=virtio,format=qcow2,cache=unsafe" \
     -drive "file=$RUN/seed.iso,if=virtio,format=raw,readonly=on" \
-    $net_args -device virtio-net-pci,netdev=n0 \
+    $extra_disk $net_args -device virtio-net-pci,netdev=n0 \
     > "$OUT/qemu.log" 2>&1 &
   QEMU_PID=$!
   sleep 1; kill -0 "$QEMU_PID" 2>/dev/null || { cat "$OUT/qemu.log"; die "qemu exited immediately"; }
@@ -136,7 +144,16 @@ phase_env() { remote_env INSTALL GIT_URL GIT_REF SOAK_N CONTINUE; }
 run_phase() { # <NN> → script name
   local n="$1" script rc=0
   case "$n" in
+    # ROOTFS=ext4: the root file system becomes ext4 (a reboot onto it), before anything is installed.
+    05) run_remote 05-ext4-root-pre "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/05-ext4-root-pre.sh" || rc=$?
+        if [ "$rc" = 0 ]; then
+          log "rebooting VM (onto the ext4 root)"; vm_ssh 'systemctl reboot' >/dev/null 2>&1 || true; sleep 8
+          if vm_wait_ssh 300; then run_remote 05-ext4-root-post "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/05-ext4-root-post.sh" || rc=$?
+          else P_NUM+=(05); P_NAME+=(ext4-root-post); P_STATUS+=(NO-SSH); P_SECS+=(300); P_OK+=(0); P_FAIL+=("VM did not come back after reboot"); rc=1; fi
+        fi;;
     10) run_remote 10-install "$INSTALL_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/10-install.sh" || rc=$?;;
+    # ROOTFS=ext4: disk limits on the in-use ext4 root, switched on without a reboot.
+    14) run_remote 14-quota-ext4 "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/14-quota-ext4.sh" || rc=$?;;
     12) run_remote 12-upgrade "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/12-upgrade.sh" || rc=$?;;
     17) run_remote 17-installer-options "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/17-installer-options.sh" || rc=$?;;
     16) run_remote 16-fail2ban "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/16-fail2ban.sh" || rc=$?;;
@@ -197,6 +214,7 @@ report() {
     echo "| Tested | $TESTED_COMMIT |"
     echo "| Host | $([ -n "$TARGET" ] && echo "TARGET $TARGET" || echo "$VM_DESC") |"
     echo "| Image | $IMAGE_DESC |"
+    echo "| Root file system | $ROOTFS$([ "$ROOTFS" = ext4 ] && echo " (made by phase 05)") |"
     echo "| Phases requested | $PHASES |"
     echo
     echo "## Phases"; echo
@@ -225,7 +243,8 @@ report() {
 }
 
 # ---------------------------------------------------------------- main
-log "oxpanel acceptance · install=$INSTALL · phases=[$PHASES] · keep=$KEEP"
+log "oxpanel acceptance · install=$INSTALL · rootfs=$ROOTFS · phases=[$PHASES] · keep=$KEEP"
+case " $PHASES " in *" 05 "*) [ "$ROOTFS" = ext4 ] && [ -z "$TARGET" ] || die "phase 05 needs ROOTFS=ext4 (and the rig's own VM)";; esac
 if [ -n "$TARGET" ]; then
   SSH_USER="${TARGET%@*}"; SSH_HOST="${TARGET#*@}"; SSH_PORT="$TARGET_PORT"; KEY="$TARGET_KEY"
   for p in $PHASES; do case "$p" in 15|60|70|80|90) [ "$I_UNDERSTAND" = 1 ] || die "phases 15/60/70/80/90 reboot or load $TARGET and create accounts on it; set I_UNDERSTAND=1 to allow";; esac; done

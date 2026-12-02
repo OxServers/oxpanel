@@ -37,9 +37,17 @@ case "$INSTALL" in
     echo "--- install-1.log ---"; cat install-1.log; echo "---------------------"
     [ "$rc" = 0 ] || fail "install.sh exited $rc (see above)"
     ok "install.sh --yes ran clean ($(( $(date +%s) - start ))s)"
-    check "the run reports success and that a reboot is needed for quotas" bash -c 'grep -q "^RESULT: ok changes=[1-9][0-9]* .*reboot_required=yes" install-1.log'
+    if [ "$(findmnt -no FSTYPE -T /home)" = ext4 ]; then
+      # ROOTFS=ext4: quotas are switched on during the run, on the mounted root; no reboot.
+      check "the run reports success, with no reboot needed (ext4: quotas switched on live)" bash -c 'grep -q "^RESULT: ok changes=[1-9][0-9]* .*reboot_required=no" install-1.log'
+      check "quotas were switched on, and verified through the engine" bash -c 'grep -q "user quotas switched on for / (ext4)" install-1.log && grep -q "disk quotas: active" install-1.log'
+      REBOOT_STATUS=no
+    else
+      check "the run reports success and that a reboot is needed for quotas" bash -c 'grep -q "^RESULT: ok changes=[1-9][0-9]* .*reboot_required=yes" install-1.log'
+      REBOOT_STATUS=yes
+    fi
     check "every stage ran" bash -c 'for s in preflight nodejs engine selinux nginx mariadb php panel daemon dns panelweb firewall fail2ban quota verify; do grep -q "^\[$s\]" install-1.log || { echo "stage $s missing"; exit 1; }; done'
-    check "the status file records the result" bash -c 'grep -qx "reboot_required=yes" /var/lib/oxpanel-installer/status && grep -qx "result=ok" /var/lib/oxpanel-installer/status'
+    check "the status file records the result" bash -c 'grep -qx "reboot_required=$1" /var/lib/oxpanel-installer/status && grep -qx "result=ok" /var/lib/oxpanel-installer/status' _ "$REBOOT_STATUS"
     # Tier 1 (engine 0.4.0): optional components stay off with --yes.
     check "--yes does not install or switch on the database browser" bash -c '! rpm -q phpMyAdmin >/dev/null && ! grep -q "^OXPANEL_DB_BROWSER" /etc/oxpanel/daemon.env && grep -q "^\[db-browser\]" install-1.log'
     check "the log file exists, root-only" test "$(stat -c %a /var/log/oxpanel-install.log)" = 600
