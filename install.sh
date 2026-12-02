@@ -24,11 +24,18 @@ INSTALLER_VERSION="0.5.0"
 # ---------------------------------------------------------------------------
 # Where a real release would be fetched from. NOT SET: there is no published
 # repository yet, and this script never downloads anything by itself. When one
-# exists, put its base URL and the URL of the signing key here (or pass
-# --repo-url); the installer then writes /etc/yum.repos.d/oxpanel.repo with
-# gpgcheck=1 and installs `oxpanel-daemon` from it instead of a local file.
+# exists, put its base URL here (or pass --repo-url); the installer then writes
+# /etc/yum.repos.d/oxpanel.repo with gpgcheck=1 and repo_gpgcheck=1 against the
+# release key below (installed as /etc/pki/rpm-gpg/RPM-GPG-KEY-oxpanel, never
+# fetched) and installs `oxpanel-daemon` from it instead of a local file.
 OXPANEL_REPO_BASEURL=""          # e.g. https://<release host>/el9/x86_64/   (to be decided)
-OXPANEL_REPO_GPGKEY=""           # e.g. https://<release host>/RPM-GPG-KEY-oxpanel (to be decided)
+# ---------------------------------------------------------------------------
+# The OxPanel release key (OxServers Packages <oxpackages@oxservers.com>). Every
+# OxPanel package this script installs must carry a signature by this key; its
+# public half is built into this script (release_key_embedded) and ships beside
+# it as RPM-GPG-KEY-oxpanel. The fingerprint is also published in README.md and
+# at https://oxservers.com/keys/RPM-GPG-KEY-oxpanel.
+RELEASE_KEY_FPR="6966D27B642245A7A363A88F8CE14D07CE547C3E"
 # ---------------------------------------------------------------------------
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -50,6 +57,7 @@ OPT_IGNORE_IP="" OPT_PANEL_SCOPES="" OPT_PANEL_RPM="" OPT_REPO_URL="" OPT_ANSWER
 OPT_PANEL_PORT="" OPT_PANEL_HOSTNAME="" OPT_PANEL_ADMIN="" OPT_NO_PANEL="" OPT_PURGE_PANEL=""
 OPT_DNS="" OPT_DNS_NAMESERVERS="" OPT_DNS_CONTACT="" OPT_DNS_IPV4="" OPT_DNS_IPV6="" OPT_DISABLE_STOCK_NAMED=""
 OPT_PUBLIC_IPV4="" OPT_PUBLIC_IPV6=""
+OPT_ALLOW_UNSIGNED=""
 PANEL_NAME_BEFORE=""
 DNS_KEYS='^OXPANEL_DNS(_NAMESERVERS|_SOA_CONTACT|_IPV4|_IPV6)?='
 OPT_MAIL="" OPT_MAIL_HOSTNAME="" OPT_MAIL_ANTIVIRUS="" OPT_MAIL_WEBMAIL="" OPT_PURGE_MAIL="" OPT_MAIL_RESOLVER=""
@@ -98,6 +106,14 @@ Usage: install.sh [options] [oxpanel-daemon-*.rpm]
 The engine RPM is taken from the command line, else from beside this script,
 else (once a repository is configured in this script or with --repo-url) from it.
 
+Every OxPanel package (the engine, and the panel) must be signed by the OxPanel
+release key, fingerprint 6966 D27B 6422 45A7 A363  A88F 8CE1 4D07 CE54 7C3E
+(built into this script; RPM-GPG-KEY-oxpanel beside it must be the same key).
+The check uses an rpm database of its own, so keys already trusted on this host
+do not count. SHA256SUMS.asc, when present, must be a good signature of
+SHA256SUMS by the same key. A package signed by another key, or changed after
+signing, is always refused; an unsigned one is refused unless --allow-unsigned.
+
 General
   -y, --yes             unattended: ask nothing, use the safe defaults
                         (no EPEL, no fail2ban, no quota change, no reboot)
@@ -118,7 +134,11 @@ General
 
 Packages
   --rpm FILE            engine RPM (also given as a bare argument)
-  --repo-url URL        install from this dnf repository instead of a file
+  --repo-url URL        install from this dnf repository instead of a file (its
+                        packages and metadata must be signed by the release key)
+  --allow-unsigned      install an OxPanel package that carries no signature at
+                        all (a development build); each one is a warning in
+                        RESULT. Never accepts a wrong or broken signature
   --no-nodejs           skip the Node.js 22 stream (Node.js apps then unavailable)
   --switch-nodejs       replace an older installed Node.js by stream 22
   --no-php              skip PHP-FPM and php-cli (PHP sites and PHP scheduled tasks)
@@ -226,6 +246,7 @@ parse_args() {
       --uninstall) OPT_UNINSTALL=1;;
       --rpm) [ $# -ge 2 ] || die "--rpm needs a file"; ENGINE_RPM="$2"; shift;;
       --repo-url) [ $# -ge 2 ] || die "--repo-url needs a URL"; OPT_REPO_URL="$2"; shift;;
+      --allow-unsigned) OPT_ALLOW_UNSIGNED=yes;;
       --no-nodejs) OPT_NODEJS=no;;
       --switch-nodejs) OPT_SWITCH_NODEJS=yes;;
       --no-php) OPT_PHP=no;;
@@ -335,6 +356,7 @@ load_answers() {
       mail_resolver) [ -n "$OPT_MAIL_RESOLVER" ] || OPT_MAIL_RESOLVER="$(yesno_value "$key" "$val")";;
       db_browser) [ -n "$OPT_DB_BROWSER" ] || OPT_DB_BROWSER="$(yesno_value "$key" "$val")";;
       db_browser_hostname) [ -n "$OPT_DB_BROWSER_HOSTNAME" ] || OPT_DB_BROWSER_HOSTNAME="$val";;
+      allow_unsigned) [ -n "$OPT_ALLOW_UNSIGNED" ] || OPT_ALLOW_UNSIGNED="$(yesno_value "$key" "$val")";;
       *) die "$OPT_ANSWERS:$n: unknown key '$key'";;
     esac
   done <"$OPT_ANSWERS"
@@ -491,13 +513,171 @@ find_engine_rpm() {
   ENGINE_RPM="$newest"
 }
 
-verify_checksum() { # <file>: against SHA256SUMS beside it, when there is one
+verify_checksum() { # <file>: against SHA256SUMS beside it, when there is one (and SHA256SUMS.asc first)
   local f="$1" dir base
   dir="$(cd "$(dirname "$f")" && pwd)"; base="$(basename "$f")"
   [ -r "$dir/SHA256SUMS" ] || { warn "no SHA256SUMS beside $base; its integrity is not checked"; return 0; }
+  verify_sums_signature "$dir"
   if ! grep -qF -- " $base" "$dir/SHA256SUMS"; then warn "$base is not listed in $dir/SHA256SUMS"; return 0; fi
   (cd "$dir" && grep -F -- " $base" SHA256SUMS | sha256sum -c --quiet -) || die "checksum mismatch for $base: do not install it"
   note "checksum ok: $base"
+}
+
+# ------------------------------------------------------------------ package signatures
+# Every OxPanel package is checked before anything is installed: its rpm
+# signature against the release key alone, in an rpm database of our own (the
+# host's database, and whatever keys it trusts, are neither used nor changed),
+# and SHA256SUMS.asc beside it with gpg. A key file beside this script must be
+# the release key (by fingerprint), so a replaced one is noticed; the key used
+# is the copy built into this script.
+#
+# Test only: OXPANEL_TEST_RELEASE_KEY_FPR=<fingerprint> makes the key file
+# beside this script the trusted key when it has that fingerprint (the
+# acceptance rig signs its bundles with a throwaway key). Every run says so.
+TEST_KEY_FPR="$(printf '%s' "${OXPANEL_TEST_RELEASE_KEY_FPR:-}" | tr -d ' ' | tr '[:lower:]' '[:upper:]')"
+SIG_KEY="" SIG_DB="" SIG_FPR=""
+fmt_fpr() { printf '%s' "$1" | sed -E 's/(.{4})/\1 /g; s/ $//; s/^(.{24}) /\1  /'; }
+test_key_banner() {
+  [ -n "$TEST_KEY_FPR" ] || return 0
+  say "*******************************************************************************"
+  say "TEST MODE: OXPANEL_TEST_RELEASE_KEY_FPR is set. Packages are checked against the"
+  say "key file beside this script with fingerprint $(fmt_fpr "$TEST_KEY_FPR"),"
+  say "NOT against the OxPanel release key. Never set this on a real server."
+  say "*******************************************************************************"
+}
+
+# key_fpr <file>: the fingerprint of the one public key in an armoured key file
+# (gpg, in a keyring of its own); fails when the file holds no key or several.
+key_fpr() {
+  local h out
+  h="$(mktemp -d)"
+  out="$(GNUPGHOME="$h" gpg --batch --with-colons --import-options show-only --import "$1" 2>/dev/null \
+    | awk -F: '$1=="pub"{s=1;n++;next} s&&$1=="fpr"{f=$10; s=0} END{if(n==1&&f!="")print f; else exit 1}')" || { rm -rf "$h"; return 1; }
+  rm -rf "$h"
+  printf '%s' "$out"
+}
+
+# release_key: decide the trusted key once, check the key file beside this
+# script, and make the rpm database that holds that key only.
+release_key() {
+  [ -z "$SIG_DB" ] || return 0
+  local beside="$HERE/RPM-GPG-KEY-oxpanel" got want="$RELEASE_KEY_FPR" d="$FLAG_DIR/signatures"
+  mkdir -p "$d"
+  if [ -n "$TEST_KEY_FPR" ]; then
+    want="$TEST_KEY_FPR"
+    [ -r "$beside" ] || die "OXPANEL_TEST_RELEASE_KEY_FPR is set, but there is no RPM-GPG-KEY-oxpanel beside install.sh"
+    command -v gpg >/dev/null || die "OXPANEL_TEST_RELEASE_KEY_FPR needs gpg (dnf install gnupg2)"
+  fi
+  if [ -e "$beside" ]; then
+    if command -v gpg >/dev/null; then
+      got="$(key_fpr "$beside")" || die "$beside is not a single OpenPGP public key. Do not install from this directory: the release key has been replaced or damaged."
+      [ "$got" = "$want" ] || die "$beside is not the OxPanel release key: its fingerprint is $(fmt_fpr "$got"), the release key's is $(fmt_fpr "$want"). Someone replaced it; do not install from this directory."
+    elif [ "$(cat "$beside")" != "$(release_key_embedded)" ]; then
+      die "$beside differs from the release key built into install.sh. Someone replaced it; do not install from this directory."
+    fi
+  fi
+  if [ -n "$TEST_KEY_FPR" ]; then
+    SIG_KEY="$beside"
+  else
+    SIG_KEY="$d/RPM-GPG-KEY-oxpanel"
+    release_key_embedded >"$SIG_KEY"
+    if command -v gpg >/dev/null; then
+      got="$(key_fpr "$SIG_KEY")" || got="none"
+      [ "$got" = "$want" ] || die "the key built into install.sh does not have the pinned fingerprint (install.sh is damaged)"
+    fi
+  fi
+  SIG_FPR="$want"
+  SIG_DB="$d/rpmdb"
+  mkdir -p "$SIG_DB"
+  if ! rpm --dbpath "$SIG_DB" --import "$SIG_KEY" >/dev/null 2>&1; then
+    die "rpm could not load the release key into its own database ($SIG_DB)"
+  fi
+}
+
+# verify_sums_signature <dir>: SHA256SUMS.asc (when there is one) must be a
+# good signature of SHA256SUMS by the release key. Once per directory.
+verify_sums_signature() {
+  local dir="$1" h signer mark
+  mark="sums-$(printf '%s' "$dir" | sha256sum | cut -c1-16)"
+  if flag_is "$mark"; then return 0; fi
+  flag_set "$mark"
+  if [ ! -e "$dir/SHA256SUMS.asc" ]; then note "no SHA256SUMS.asc in $dir: the checksum list is not signed (each package's own signature is checked)"; return 0; fi
+  if ! command -v gpg >/dev/null; then warn "gpg is not installed, so SHA256SUMS.asc was not checked (each package's own signature is checked with rpm)"; return 0; fi
+  release_key
+  h="$(mktemp -d)"
+  GNUPGHOME="$h" gpg --batch --quiet --import "$SIG_KEY" >/dev/null 2>&1 || true
+  signer="$(GNUPGHOME="$h" gpg --batch --status-fd 1 --verify "$dir/SHA256SUMS.asc" "$dir/SHA256SUMS" 2>/dev/null | awk '$2=="VALIDSIG"{print $NF}')" || signer=""
+  rm -rf "$h"
+  [ "$signer" = "$SIG_FPR" ] || die "SHA256SUMS.asc in $dir is not a good signature of SHA256SUMS by the OxPanel release key: the list of checksums was changed or replaced. Do not install from this directory."
+  note "SHA256SUMS.asc: good signature by $(fmt_fpr "$SIG_FPR")"
+}
+
+# verify_package <file>: checksum and signature of one OxPanel package, or stop.
+verify_package() {
+  local f="$1" base out rc=0 sigs
+  base="$(basename "$f")"
+  [ -r "$f" ] || die "cannot read $f"
+  release_key
+  verify_checksum "$f"
+  out="$(LC_ALL=C rpm --dbpath "$SIG_DB" -K "$f" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    case "$out" in *": digests signatures OK")
+      note "signature ok: $base (key $(fmt_fpr "$SIG_FPR"))"; return 0;;
+    esac
+  fi
+  sigs="$(LC_ALL=C rpm -qp --nosignature --qf '%{RSAHEADER:pgpsig}|%{SIGPGP:pgpsig}|%{DSAHEADER:pgpsig}|%{SIGGPG:pgpsig}' "$f" 2>/dev/null)" || sigs=""
+  if [ "$rc" -eq 0 ] && [ "$sigs" = "(none)|(none)|(none)|(none)" ]; then
+    case "$out" in *": digests OK")
+      if [ "$OPT_ALLOW_UNSIGNED" = yes ]; then
+        warn "$base is NOT signed; it is installed anyway because of --allow-unsigned (nothing proves who built it)"
+        return 0
+      fi
+      die "$base is not signed. Released OxPanel packages are signed by the release key ($(fmt_fpr "$SIG_FPR")); this one may be a development build or may have been altered. Nothing was installed. To install an unsigned build you trust, run again with --allow-unsigned.";;
+    esac
+  fi
+  log_line "rpm -K $f: $out"
+  die "$base FAILED the signature check: it was not signed by the OxPanel release key, or it was changed after signing (rpm: $(printf '%s' "$out" | tail -1)). Nothing was installed. Do not install it."
+}
+log_line() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >>"$LOG" 2>/dev/null || true; }
+
+# verify_packages: every OxPanel package this run would install, before any stage.
+verify_packages() {
+  if [ -n "$ENGINE_RPM" ]; then verify_package "$ENGINE_RPM"; fi
+  if [ -n "$OPT_PANEL_RPM" ]; then verify_package "$OPT_PANEL_RPM"; fi
+}
+
+release_key_embedded() {
+  cat <<'KEY'
+-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+mQINBGsQb14BEADDUV+4AEjrIAjJ1BJQB4X7lw1zuvQWzuZB4pX074KjNyDuEpTk
+nnaKQo7dS3k9uIXqDhgRjrLFk9vYGXpzE7tgNfgbMUqp/jAi8AVUgyKMKIC/qZbr
+IL20ZP+/Li3ytNO/34NE1AW+ZkEf8C3WiGefGRUGoSoUcJ/tGxugpAopV1uY20/d
+2+WR2lqsaMZa3FmqYZEYQcmjF89/CoN9iop4OY1WbOoqUn8GZqeeL58Nj49nbxxn
+XM91O1dHitaBAB4WkpzwR+SfmIt//2Z1CTTKv4RmNRH4ClFa6z60psyb71dTgAJF
+pChyhA0mXznOzwnPChUJV7/fS+E7ljO6yIvcmk5+noCjji56lfuKLxhtxgalrP/P
+jeARIhPaQXjWTkJa/jjWdhNy+jDMCas2ASZNfLVlFSy+Na1tlYoQdF7x/LKf6H/g
+T/MwpcFNw5K6oHivxiqkAgaxvG/yAYVu12PqDsMGiNjcghvF6zTz832ALzUIukYA
+opaePA1tEbx3SnaesVW9vZKJvD0CB4rKLg2Gp3LOmDAxtWAsPpY0GiCaWw9fHReE
+bvyV6SZ1Ji84QKoL2tNnDyaOGwomAEA4QmmtikG3Z21p8sKNITtrQoZ2WY9U/EYG
+rWk+u2XDkmfcxRewOdAurJZ+wl6WKSm38mMesCFDM1LRJFurTVu2XUKSzQARAQAB
+tC1PeFNlcnZlcnMgUGFja2FnZXMgPG94cGFja2FnZXNAb3hzZXJ2ZXJzLmNvbT6J
+AlcEEwEIAEEWIQRpZtJ7ZCJFp6NjqI+M4U0HzlR8PgUCaxBvXgIbAwUJBaOagAUL
+CQgHAgIiAgYVCgkICwIEFgIDAQIeBwIXgAAKCRCM4U0HzlR8PrzWEACwSuWJvOOL
+c5Kw1QF2iAQP7beuc57qD65tyhcnk+5TEpHGBL4LK5Zbt8Vkd/nY1vaZJpA8b+VR
+bHrM+G0gzxZ9TWSwCswCk7btX8n1Pq+udpY3FPkozT9YnLb4QiHEVu0BxX8FbNqU
+rAPKET+1K9GJvmEF5j67z35nKV8puQZbTP+IG6Sv9lUBTNHxaTJr+cPn1rNv8ODi
+GuvK1khhjllKeJQpDJHS/2ykGdkoAjvfYpN+vNQKBF9zxR52M9zfyrESbtYKhVuE
+ImiSnzK7cGMgHEaRKq7IrzdOMvjy7k0mwTRtgSQsiYjfls9S8dRpu/kYl7BLiG4s
+2xf8PQ2xsK9ZvoKZ6dSTO3IsxUs2IVJA5ILyvUJL7Y17Uhxfxy2PR9DHIjFu3jAu
+3NXoJlqj+gXWc952gB6pjsnMYlOf5riV/9KgekEYR8jKGj3ghiw9YKdBMKz29H9v
+mrqI+BIfhTNH3e7S5ITclIgthktXRGaOOsNEC9Ra+6/vugJ0bHcK6s2UQqPZ9mL7
+KX4tplhQkfJG/rI2Q63wc4kBUgX7ttwq2qW8edMms85gy6Hu/KEDpw3xjrZNWJz+
+3+0NrL0u6ZbnJ8uhilfZcNnidMh1dLe++msPpuLh6D5TZY+4r3DvmWCjgDMzvqew
+MlDWrEGELHxXsnRiFK0c0UHJbOpq1eHnZw==
+=3uZ+
+-----END PGP PUBLIC KEY BLOCK-----
+KEY
 }
 
 rpm_field() { rpm -qp --qf "%{$2}" "$1" 2>/dev/null; }
@@ -525,16 +705,25 @@ stage_nodejs() {
 }
 
 # ------------------------------------------------------------------ stage: engine
+# The repository's packages and its metadata must be signed by the release key:
+# dnf checks both (gpgcheck, repo_gpgcheck) against the copy installed here from
+# this script (never a key downloaded from the same place as the packages).
+REPO_KEY_FILE=/etc/pki/rpm-gpg/RPM-GPG-KEY-oxpanel
 setup_repo() {
-  local url="${OPT_REPO_URL:-$OXPANEL_REPO_BASEURL}" key="$OXPANEL_REPO_GPGKEY" want
+  local url="${OPT_REPO_URL:-$OXPANEL_REPO_BASEURL}" want
+  release_key
+  if ! cmp -s "$SIG_KEY" "$REPO_KEY_FILE"; then
+    install -D -m 0644 "$SIG_KEY" "$REPO_KEY_FILE"; quiet restorecon "$REPO_KEY_FILE" || true
+    changed "installed the release key ($(fmt_fpr "$SIG_FPR")) as $REPO_KEY_FILE"
+  fi
   want="[oxpanel]
 name=OxPanel engine
 baseurl=$url
 enabled=1
 gpgcheck=1
-gpgkey=$key
+repo_gpgcheck=1
+gpgkey=file://$REPO_KEY_FILE
 "
-  [ -n "$key" ] || die "a repository needs OXPANEL_REPO_GPGKEY set in install.sh (packages are never installed from it unsigned)"
   if [ "$(cat "$REPO_FILE" 2>/dev/null || true)" != "$(printf '%s' "$want")" ]; then
     printf '%s' "$want" >"$REPO_FILE"; chmod 0644 "$REPO_FILE"
     changed "wrote $REPO_FILE"
@@ -545,7 +734,6 @@ stage_engine() {
   local before after target tver
   before="$(cur_version)"
   if [ -n "$ENGINE_RPM" ]; then
-    verify_checksum "$ENGINE_RPM"
     [ "$(rpm_field "$ENGINE_RPM" NAME)" = oxpanel-daemon ] || die "$ENGINE_RPM is not an oxpanel-daemon package"
     tver="$(rpm_field "$ENGINE_RPM" VERSION)-$(rpm_field "$ENGINE_RPM" RELEASE)"
     if [ -n "$before" ] && version_lt "$tver" "$before"; then
@@ -1376,7 +1564,6 @@ stage_panel() {
   if [ -n "$OPT_PANEL_RPM" ]; then
     rpmfile="$OPT_PANEL_RPM"
     [ -r "$rpmfile" ] || die "cannot read $rpmfile"
-    verify_checksum "$rpmfile"
     name="$(rpm_field "$rpmfile" NAME)"
     case "$name" in oxpanel-panel*) ;; *) die "$rpmfile is not an OxPanel panel package (name: $name)";; esac
     tver="$(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$rpmfile" 2>/dev/null)"
@@ -1642,6 +1829,7 @@ do_uninstall() {
   if installed oxpanel-daemon; then run dnf -y remove --noautoremove oxpanel-daemon || die "could not remove oxpanel-daemon"; say "removed: oxpanel-daemon (engine, oxpanel-ctl, oxpanel-acme, unit, SELinux module)"; fi
   if [ -e "$JAIL_FILE" ]; then rm -f "$JAIL_FILE"; say "removed: $JAIL_FILE"; if unit_active fail2ban; then run systemctl restart fail2ban || true; fi; fi
   if [ -e "$REPO_FILE" ]; then rm -f "$REPO_FILE"; say "removed: $REPO_FILE"; fi
+  if [ -e "$REPO_KEY_FILE" ]; then rm -f "$REPO_KEY_FILE"; say "removed: $REPO_KEY_FILE"; fi
   if [ "$had_mail" -eq 1 ]; then uninstall_mail; fi
   if [ -f "$ENV_FILE" ]; then
     # Only reachable when the file was edited (rpm keeps those as .rpmsave).
@@ -1725,6 +1913,7 @@ main() {
   FLAG_DIR="$(mktemp -d)"; CHANGE_FILE="$FLAG_DIR/changes"; WARN_FILE="$FLAG_DIR/warnings"; : >"$CHANGE_FILE"; : >"$WARN_FILE"
   trap 'rm -rf "$FLAG_DIR"' EXIT
   say "OxPanel installer $INSTALLER_VERSION ($(date -u +%FT%TZ)); log: $LOG"
+  test_key_banner
 
   if [ "$OPT_UNINSTALL" -eq 1 ]; then do_uninstall; exit 0; fi
 
@@ -1732,6 +1921,8 @@ main() {
   preflight
   find_engine_rpm
   if [ -n "$ENGINE_RPM" ]; then say "      engine package: $ENGINE_RPM"; fi
+  # Signatures and checksums of every package to install, before any change.
+  verify_packages
   if [ "$OPT_CHECK" -eq 1 ]; then say "RESULT: preflight ok"; exit 0; fi
 
   # Decisions come first so that the rest can run unattended.

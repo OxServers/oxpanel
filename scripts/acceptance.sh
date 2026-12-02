@@ -26,7 +26,7 @@ case "${ROOTFS:-xfs}:${INSTALL:-git}" in
 esac
 case "${ROOTFS:-xfs}:${INSTALL:-git}" in
   ext4:*) ;;
-  *:installer) DEFAULT_PHASES="10 15 16 17 18 20 22 23 24 26 30 40 50 60 70 80 90 95";;
+  *:installer) DEFAULT_PHASES="09 10 15 16 17 18 20 22 23 24 26 30 40 50 60 70 80 90 95";;
   *:upgrade) DEFAULT_PHASES="10 12 18 20 30";;
   *:product) DEFAULT_PHASES="10 25 20 30 60 95";;
   *) DEFAULT_PHASES="10 15 18 20 22 23 24 26 30 40 50 60 70 80 90";;
@@ -92,10 +92,24 @@ case "$INSTALL" in
   *) die "INSTALL must be git, rpm, installer, upgrade or product";;
 esac
 
+# A release bundle is signed as a real one is, by scripts/sign-dist.sh, but with
+# a throwaway key made for this run (scripts/test-sign-dist.sh, on this host:
+# gnupg2 and rpm-sign). install.sh trusts that key only because the phases set
+# OXPANEL_TEST_RELEASE_KEY_FPR, which it announces on every run.
+export OXPANEL_TEST_RELEASE_KEY_FPR=""
+case "$INSTALL" in
+  installer|upgrade|product)
+    say "signing the release with a throwaway test key (scripts/test-sign-dist.sh)"
+    OXPANEL_TEST_RELEASE_KEY_FPR="$("$ROOT/scripts/test-sign-dist.sh" 2>"$ROOT/dist/test-sign.log" | tail -1)" \
+      || { tail -20 "$ROOT/dist/test-sign.log" >&2; die "could not sign the release with a test key (see dist/test-sign.log)"; }
+    say "release signed with test key $OXPANEL_TEST_RELEASE_KEY_FPR";;
+esac
+
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"; OUT="$ROOT/dist/acceptance/$STAMP"; mkdir -p "$OUT"; ln -sfn "$STAMP" "$ROOT/dist/acceptance/latest"
 ARGS=(--security-opt label=disable -v "$ROOT:/work:ro" -v oxpanel-images:/cache -v "$OUT:/out"
       -e ROOTFS -e INSTALL -e KEEP -e ACCEL -e TARGET -e CONTINUE -e PHASES -e SOAK_N -e I_UNDERSTAND -e REFRESH_IMAGE
-      -e GIT_URL -e GIT_REF -e VM_CPUS -e VM_MEM -e PHASE_TIMEOUT -e INSTALL_TIMEOUT -e TARGET_PORT)
+      -e GIT_URL -e GIT_REF -e VM_CPUS -e VM_MEM -e PHASE_TIMEOUT -e INSTALL_TIMEOUT -e TARGET_PORT
+      -e OXPANEL_TEST_RELEASE_KEY_FPR)
 [ -z "$TARGET" ] && [ "$ACCEL" = kvm ] && ARGS+=(--device /dev/kvm)
 if [ -n "${TARGET_KEY:-}" ]; then ARGS+=(-v "$TARGET_KEY:/target-key:ro" -e TARGET_KEY=/target-key); fi
 say "run directory: dist/acceptance/$STAMP"

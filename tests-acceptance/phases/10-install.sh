@@ -48,6 +48,7 @@ case "$INSTALL" in
     fi
     check "every stage ran" bash -c 'for s in preflight nodejs engine selinux nginx mariadb php panel daemon dns panelweb firewall fail2ban quota verify; do grep -q "^\[$s\]" install-1.log || { echo "stage $s missing"; exit 1; }; done'
     check "the status file records the result" bash -c 'grep -qx "reboot_required=$1" /var/lib/oxpanel-installer/status && grep -qx "result=ok" /var/lib/oxpanel-installer/status' _ "$REBOOT_STATUS"
+    check "the engine package's signature and SHA256SUMS.asc were checked first (0.5.0)" bash -c 'grep -q "signature ok: oxpanel-daemon-" install-1.log && grep -q "SHA256SUMS.asc: good signature" install-1.log && ! grep -qi "^WARNING:.*sign" install-1.log'
     # Tier 1 (engine 0.4.0): optional components stay off with --yes.
     check "--yes does not install or switch on the database browser" bash -c '! rpm -q phpMyAdmin >/dev/null && ! grep -q "^OXPANEL_DB_BROWSER" /etc/oxpanel/daemon.env && grep -q "^\[db-browser\]" install-1.log'
     check "the log file exists, root-only" test "$(stat -c %a /var/log/oxpanel-install.log)" = 600
@@ -89,6 +90,7 @@ case "$INSTALL" in
     check "ClamAV is not installed (antivirus off)" bash -c '! rpm -q clamd >/dev/null 2>&1'
     check "firewalld opened the mail services (25, 465, 587, IMAPS, POP3S)" bash -c 'for s in smtp smtps smtp-submission imaps pop3s; do firewall-cmd -q --query-service=$s || exit 1; done'
     check "the run reports success" grep -q '^RESULT: ok changes=[1-9]' install-1.log
+    check "both packages' signatures were checked first (0.5.0)" bash -c 'grep -q "signature ok: oxpanel-daemon-" install-1.log && grep -q "signature ok: oxpanel-panel-" install-1.log && ! grep -qi "^WARNING:.*sign" install-1.log'
     sed -n 's/^  administrator: *//p' install-1.log > panel-admin.once
     sed -n 's/^  one-time password: *//p' install-1.log >> panel-admin.once
     chmod 600 panel-admin.once

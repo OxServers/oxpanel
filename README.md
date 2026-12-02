@@ -22,4 +22,14 @@ make acceptance   # real AlmaLinux 9 VM (KVM, SELinux enforcing): install like a
 Documentation: [feature list](docs/FEATURES.md) · [handbook — installation, configuration, operations](docs/HANDBOOK.md) · [engine README](oxpanel-daemon/README.md).
 
 No host Rust toolchain is required — everything runs inside the target-OS container.
+
+**Release signing key.** Released packages are signed by `OxServers Packages
+<oxpackages@oxservers.com>` (RSA 4096, expires 2029-12-01), fingerprint
+
+    6966 D27B 6422 45A7 A363  A88F 8CE1 4D07 CE54 7C3E
+
+The public key is [`packaging/RPM-GPG-KEY-oxpanel`](packaging/RPM-GPG-KEY-oxpanel), ships in
+every release bundle, and is published at `https://oxservers.com/keys/RPM-GPG-KEY-oxpanel`.
+`install.sh` refuses packages this key did not sign; see [docs/SIGNING.md](docs/SIGNING.md).
+
 License: Apache-2.0 (see [LICENSE](LICENSE)).

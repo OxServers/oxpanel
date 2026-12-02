@@ -11,6 +11,7 @@ INSTALL="${INSTALL:-git}"; PHASES="${PHASES:-10 15 20 24 30 40 50 60 70 80 90}";
 ACCEL="${ACCEL:-kvm}"; CONTINUE="${CONTINUE:-0}"; KEEP="${KEEP:-0}"; REFRESH_IMAGE="${REFRESH_IMAGE:-0}"
 GIT_URL="${GIT_URL:-}"; GIT_REF="${GIT_REF:-}"; RPM_DIR="${RPM_DIR:-/work/dist/rpms}"
 ROOTFS="${ROOTFS:-xfs}"
+OXPANEL_TEST_RELEASE_KEY_FPR="${OXPANEL_TEST_RELEASE_KEY_FPR:-}"
 TARGET="${TARGET:-}"; TARGET_PORT="${TARGET_PORT:-22}"; TARGET_KEY="${TARGET_KEY:-}"; I_UNDERSTAND="${I_UNDERSTAND:-0}"
 SSH_PORT="${SSH_PORT:-2222}"; HTTP_PORT="${HTTP_PORT:-8080}"; PANEL_HTTPS_PORT="${PANEL_HTTPS_PORT:-8443}"; SITES_HTTPS_PORT="${SITES_HTTPS_PORT:-8444}"
 PHASE_TIMEOUT="${PHASE_TIMEOUT:-900}"; INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-2400}"
@@ -140,7 +141,7 @@ run_remote() { # <label> <timeout> <remote command>
   if [ "$status" != OK ]; then echo "----- $label (last 25 lines) -----"; tail -25 "$OUT/phases/$label.log"; echo "-----"; fi
   [ "$status" = OK ]
 }
-phase_env() { remote_env INSTALL GIT_URL GIT_REF SOAK_N CONTINUE; }
+phase_env() { remote_env INSTALL GIT_URL GIT_REF SOAK_N CONTINUE OXPANEL_TEST_RELEASE_KEY_FPR; }
 run_phase() { # <NN> → script name
   local n="$1" script rc=0
   case "$n" in
@@ -151,6 +152,7 @@ run_phase() { # <NN> → script name
           if vm_wait_ssh 300; then run_remote 05-ext4-root-post "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/05-ext4-root-post.sh" || rc=$?
           else P_NUM+=(05); P_NAME+=(ext4-root-post); P_STATUS+=(NO-SSH); P_SECS+=(300); P_OK+=(0); P_FAIL+=("VM did not come back after reboot"); rc=1; fi
         fi;;
+    09) run_remote 09-signatures "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/09-signatures.sh" || rc=$?;;
     10) run_remote 10-install "$INSTALL_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/10-install.sh" || rc=$?;;
     # ROOTFS=ext4: disk limits on the in-use ext4 root, switched on without a reboot.
     14) run_remote 14-quota-ext4 "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/14-quota-ext4.sh" || rc=$?;;
@@ -212,6 +214,7 @@ report() {
     echo "| | |"; echo "|---|---|"
     echo "| Started | $STARTED |"; echo "| Duration | ${total}s |"
     echo "| Install mode | \`$INSTALL\`$([ "$INSTALL" = git ] && echo " (${GIT_URL:-https://github.com/OxServers/oxpanel.git} @ ${GIT_REF:-main, handbook verbatim})") |"
+    if [ -n "$OXPANEL_TEST_RELEASE_KEY_FPR" ]; then echo "| Release signed by | throwaway test key \`$OXPANEL_TEST_RELEASE_KEY_FPR\` (not the release key) |"; fi
     echo "| Tested | $TESTED_COMMIT |"
     echo "| Host | $([ -n "$TARGET" ] && echo "TARGET $TARGET" || echo "$VM_DESC") |"
     echo "| Image | $IMAGE_DESC |"
@@ -271,6 +274,10 @@ if [ "$INSTALL" = installer ] || [ "$INSTALL" = upgrade ] || [ "$INSTALL" = prod
   [ -f "$WORK/dist/release/install.sh" ] || die "no dist/release (run make dist)"
   vm_ssh 'mkdir -p /root/acc/release'
   vm_scp "$WORK"/dist/release/. /root/acc/release/
+fi
+if [ "$INSTALL" = installer ] && [ -d "$WORK/dist/signing-cases" ]; then
+  vm_ssh 'mkdir -p /root/acc/signing-cases'
+  vm_scp "$WORK"/dist/signing-cases/. /root/acc/signing-cases/
 fi
 if [ "$INSTALL" = upgrade ] && ls "$WORK"/dist/old-panel/oxpanel-panel-[0-9]*.rpm >/dev/null 2>&1; then
   vm_ssh 'mkdir -p /root/acc/old-panel'

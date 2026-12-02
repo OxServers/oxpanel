@@ -66,12 +66,13 @@ not touch an account, unit or Nginx file it has no record for.
 
 On a fresh AlmaLinux 9 host (x86_64, SELinux enforcing recommended) one command
 does everything §3.1 to §3.5 and §9.1 describe by hand. The release is a directory
-(`make dist` builds it; see §11): the engine RPM, `install.sh`, this handbook and a
-`SHA256SUMS` file.
+(`make dist` builds it and `make sign` signs it; see §11 and `docs/SIGNING.md`):
+the engine RPM, `install.sh`, this handbook, the release key `RPM-GPG-KEY-oxpanel`,
+a `SHA256SUMS` file and its signature `SHA256SUMS.asc`.
 
 ```sh
-cd oxpanel-0.2.0-release                 # the directory with install.sh and the RPM
-sha256sum -c SHA256SUMS                  # catches a damaged copy (it is not a signature)
+cd oxpanel-0.5.0-release                 # the directory with install.sh and the RPM
+sha256sum -c SHA256SUMS                  # catches a damaged copy (the installer checks the signatures)
 sudo ./install.sh                        # interactive: asks the few questions it has
 sudo ./install.sh --yes                  # unattended, with the safe defaults
 sudo ./install.sh --help                 # every option
@@ -79,16 +80,43 @@ sudo ./install.sh --help                 # every option
 
 The script is plain bash: read it before you run it as root. It downloads nothing
 by itself. The engine RPM is taken from the command line, else from beside the
-script; a dnf repository can be configured in the script (`OXPANEL_REPO_BASEURL`
-and `OXPANEL_REPO_GPGKEY`, empty until a release repository exists) or given with
-`--repo-url`.
+script; a dnf repository can be configured in the script (`OXPANEL_REPO_BASEURL`,
+empty until a release repository exists) or given with `--repo-url`.
+
+**Signatures (0.5.0).** Before anything is installed, every OxPanel package of the
+run (the engine RPM, and the panel RPM) must carry a signature by the OxPanel
+release key, fingerprint `6966 D27B 6422 45A7 A363  A88F 8CE1 4D07 CE54 7C3E`. The
+key is built into `install.sh` with that fingerprint pinned; `RPM-GPG-KEY-oxpanel`
+beside the script must be the same key, or the run stops. The check uses an rpm
+database of the installer's own that holds only that key (keys the host already
+trusts do not count, and the host's rpm database is not changed). When
+`SHA256SUMS.asc` is there it must be a good signature of `SHA256SUMS` by the same
+key (gpg, in a keyring of its own), and then the package's checksum is checked.
+The preflight shows `signature ok: <package> (key 6966 D27B …)` for each package;
+`--check` does the same checks and changes nothing.
+
+- **An unsigned package** (a development build, `make dist` without `make sign`)
+  is refused: `ERROR: … is not signed. … Nothing was installed. To install an
+  unsigned build you trust, run again with --allow-unsigned.` With
+  `--allow-unsigned` (answers file: `allow_unsigned=yes`) it is installed, and each
+  such package is a warning in the final `RESULT:` line.
+- **A package signed by another key, or changed after signing**, is always
+  refused (`… FAILED the signature check …`), with or without `--allow-unsigned`.
+- **A replaced `RPM-GPG-KEY-oxpanel`**, or a `SHA256SUMS` that does not match
+  `SHA256SUMS.asc`, stops the run before anything is installed.
+
+The fingerprint is also in the repository's `README.md` and at
+`https://oxservers.com/keys/RPM-GPG-KEY-oxpanel`; compare it from there, not only
+from the download. With `--repo-url` the installer writes the key to
+`/etc/pki/rpm-gpg/RPM-GPG-KEY-oxpanel` and the repository with `gpgcheck=1` and
+`repo_gpgcheck=1` against it (`docs/SIGNING.md`).
 
 **Stages.** Each is announced, logged to `/var/log/oxpanel-install.log` and says
 whether it changed anything. The manual equivalent is in the section named.
 
 | Stage | What it does | By hand |
 |---|---|---|
-| preflight | root, AlmaLinux 9, x86_64, SELinux mode, 2 GiB free on `/var`; stops if Apache `httpd` is enabled/running or something other than Nginx owns port 80 (`--force` overrides); notes an existing Nginx `default_server` and turns the engine's own off | §2 |
+| preflight | root, AlmaLinux 9, x86_64, SELinux mode, 2 GiB free on `/var`; stops if Apache `httpd` is enabled/running or something other than Nginx owns port 80 (`--force` overrides); notes an existing Nginx `default_server` and turns the engine's own off; checks the signature and checksum of every OxPanel package of the run (above) | §2 |
 | nodejs | enables the `nodejs:22` module stream, installs `nodejs` and `npm` (an older Node.js already installed is left alone unless `--switch-nodejs`) | §3.2 |
 | engine | `dnf install` of the RPM (an upgrade if one is installed; never a downgrade), plus `openssh-server` and `xfsprogs` | §3.1 |
 | selinux | the booleans `httpd_enable_homedirs`, `httpd_read_user_content`, `httpd_unified`; loads the `oxpanel` policy module | §3.2 |
@@ -116,7 +144,7 @@ one can be answered on the command line or in an answers file (`--answers FILE`,
 lines `key=value`, `#` comments; the keys are `fail2ban`, `epel`, `quota`, `reboot`,
 `mariadb`, `php`, `nodejs`, `ignore_ip`, `home_base`, `panel_rpm`, `panel_account`,
 `panel_scopes`, `harden_existing_mariadb`, `mask_php_fpm`, `switch_nodejs`,
-`public_ipv4`, `public_ipv6`, and those of DNS hosting and email below; options on
+`public_ipv4`, `public_ipv6`, `allow_unsigned`, and those of DNS hosting and email below; options on
 the command line win). `--yes` (or running without a terminal) asks nothing and
 takes the safe defaults: **no EPEL, no fail2ban, no change of the boot
 configuration, no reboot**, nothing destructive.
@@ -2178,9 +2206,11 @@ make integration   # boots systemd in a container, installs from packaging/, run
                    # (HTTPS/ACME against a local Pebble downloaded at test time; OXPANEL_IT_SKIP_ACME=1 skips it)
 make rpm           # build the engine RPM (with oxpanel-acme) from the working tree into dist/rpms/
 make rpmlint       # rpm -qpR and rpmlint of that RPM
-make dist          # dist/release/: RPM + install.sh + HANDBOOK.md + SHA256SUMS (no tag, no signing, no upload)
+make dist          # dist/release/: RPM + install.sh + HANDBOOK.md + RPM-GPG-KEY-oxpanel + SHA256SUMS (no tag, no upload)
 make dist PANEL_RPM=/path/oxpanel-panel-X.rpm   # the same, with the (proprietary) panel RPM in the bundle;
                    # it is built in the panel's own repository and never kept in this one
+make sign          # sign dist/release/ with the release key: the key holder's machine, on the host, not in
+                   # podman (gnupg2, rpm-sign); writes SHA256SUMS and SHA256SUMS.asc again (docs/SIGNING.md)
 make rpm-old       # RPM of an older commit (OLD_REF=d38bae2) for the upgrade acceptance run
 make acceptance    # REAL AlmaLinux 9 VM (KVM, SELinux enforcing): install like a user, run all phases
 ./scripts/dev.sh cargo <anything>   # run cargo inside the image
@@ -2198,7 +2228,7 @@ workstation; you only need `/dev/kvm` to be readable — and drives it over SSH.
 |---|---|---|
 | `INSTALL=git` | *(default)* | The VM runs this handbook's §3.2 "From source" block **verbatim** (cloned from GitHub), then the §3.4 verification block. This is the "user installing from git" test; it exercises what is on the remote, not your working tree. |
 | `INSTALL=rpm` | | Builds the RPM from your working tree and `dnf install`s it in the VM. Fast path for uncommitted changes and for the packaging. |
-| `INSTALL=installer` | | Builds the release (`make dist`), copies `dist/release` into the VM, installs firewalld (a host that has a firewall) and runs `install.sh --yes --quota --no-reboot --fail2ban --enable-epel`; asserts the second run changes nothing; phase 15 reboots and runs the installer again. Default phases add 16 (fail2ban) and 95 (uninstall). |
+| `INSTALL=installer` | | Builds the release (`make dist`), signs it with a throwaway key made for the run (`scripts/test-sign-dist.sh`, on the workstation: needs `gnupg2` and `rpm-sign`; the phases set `OXPANEL_TEST_RELEASE_KEY_FPR` so that `install.sh` trusts that key, and say so; `upgrade` and `product` do the same), copies `dist/release` into the VM, installs firewalld (a host that has a firewall) and runs `install.sh --yes --quota --no-reboot --fail2ban --enable-epel`; asserts the second run changes nothing; phase 15 reboots and runs the installer again. Default phases add 09 (signatures), 16 (fail2ban) and 95 (uninstall). |
 | `INSTALL=upgrade` | | Installs the 0.1.0 RPM (built from `OLD_REF`, default `d38bae2`, by `make rpm-old`) by hand, creates tenants and sites, then upgrades with the release's `install.sh` (phase 12). Default phases `10 12 20 30`. |
 | `INSTALL=product` | | The whole product: needs `PANEL_RPM=/path/oxpanel-panel-X.rpm` (built in the panel's repository). Builds the release with the panel in it (`make dist PANEL_RPM=…`) and runs `install.sh --yes --fail2ban --enable-epel --mail --mail-hostname mail.oxacc.test --no-mail-antivirus` on a host with firewalld (email on from the start), keeping the first administrator's one-time password it prints; asserts a second run changes nothing and creates no second administrator. The test host never reaches out: a unit drop-in sets `OXPANEL_MAIL_PORT25_CHECK=off` and points `OXPANEL_ACME_DIRECTORY_URL` at nothing before the engine first starts, and while phase 25 drives email a firewall rule refuses connections to port 25 of any other host. Default phases `10 25 20 30 60 95`. With `KEEP=1` the panel is also reachable from the workstation at `https://127.0.0.1:8443/` and the VM's port 443 at `127.0.0.1:8444` (a browser, or the panel's Playwright suites with `make ui-e2e-host`). |
 | `ROOTFS=ext4` | `xfs` | Before anything is installed, phase 05 makes the VM's root an ext4 file system holding `/home` (the cloud image's XFS root copied, labels and all, to a second disk, which becomes the root at a reboot): the commonest VPS layout. Default phases `05 10 14 20 30 60 95` (`INSTALL=installer`), `05 10 12 14 20 30 60` (`INSTALL=upgrade`). |
@@ -2211,6 +2241,7 @@ workstation; you only need `/dev/kvm` to be readable — and drives it over SSH.
 | `TARGET=user@host` | | Use a machine you provide instead of a VM (`TARGET_KEY=path` for the key). Phases 15/60/70/80/90 reboot it, create accounts and attack them, so this needs `I_UNDERSTAND=1`. |
 
 Phases: **05** (`ROOTFS=ext4`) the root file system becomes ext4, then a reboot onto it ·
+**09** (installer mode) package signatures, before anything is installed: the signed release passes `--check` with no warning; refused, each with nothing installed and no key added to rpm's database: the same release without the test override (the pinned release key did not sign it), an unsigned engine RPM (accepted by `--check` only with `--allow-unsigned` or `allow_unsigned=yes`, with a warning), one signed by another key (also when the host's rpm database trusts that key, and with `--allow-unsigned`), a signed RPM changed afterwards, a replaced `RPM-GPG-KEY-oxpanel`, a `SHA256SUMS` changed under its old `SHA256SUMS.asc`, and an unsigned `--panel-rpm` (the signed engine is not installed first) ·
 **10** install (`dnf install` of the RPM or the handbook's source install; MariaDB set up as in §3.5; services start; `--check-config`) ·
 **12** (upgrade mode) upgrade 0.1.0 to the current release with `install.sh`: tenants, sites and limits survive, and the new features (SFTP, databases and their trash, backups, the file manager, deleting the tenant in one step) work on the pre-existing tenant ·
 **14** (`ROOTFS=ext4`) disk limits on the ext4 root in use: `install.sh --quota` switches quotas on while a process keeps writing in `/home`, with no reboot (or, after `install.sh --yes --quota` in phase 10, checks what it did); the fstab options, the quota file's label, the boot-time quotacheck drop-in; a second run changes nothing; then limits through the engine for files written as the account directly, over SFTP, by PHP and by the file manager, the inode limit, usage equal to `du`, raising, lowering and removing a limit, drift and its repair, deletion, a limit on an account the old engine made (upgrade), zero AVC denials (audit log and kernel log). Phase 60 then checks after the reboot that `quotaon.service` switched them on and the limit holds ·
@@ -2356,26 +2387,42 @@ already running when email was switched on (rspamd 4.3.1 keeps its old
 listeners across a reload) loses the loopback ports 11332-11334 at the next
 change, or at once with `sudo systemctl restart rspamd`.
 
-**0.4.0 to 0.5.0** adds disk limits on ext4 (§9.1) and changes nothing on the
-host by itself. A host whose homes are on ext4 reported `disk_quota=false`
-before and still does after the package upgrade: the quotas are switched on
-by `install.sh --quota` (once; live, no reboot), after which every existing
-account can be given a limit with `tenant set-limits` (accounts without a disk
-limit keep none). The package now recommends `quota` (so a plain `dnf`
-upgrade with weak dependencies installs it; nothing runs it until quotas are
-switched on). XFS hosts see no change: the same commands, the same output.
-The acceptance rig proves the upgrade from 0.4.0 on both: `INSTALL=upgrade
-OLD_REF=v0.4.0` (XFS) and with `ROOTFS=ext4` (the old engine on an ext4 root,
-then quotas switched on and a limit given to an account the old engine made).
+**0.4.0 to 0.5.0** brings three things: signed packages, disk limits on ext4
+(§9.1) and the site fixes (§9.8). Upgrade as before: put the new bundle in
+place and run `sudo ./install.sh --yes`.
 
-**0.4.0 to 0.5.0 — site fixes** (§9.8). What the upgrade changes by
-itself: at the first start of the new engine every site's Nginx file gains
-one location, `/.well-known/` served as static files (files customers put
-there were answered 404 before). What it does **not** change: sites that
-existed before keep running `*.php` in WordPress upload folders (their
-records have no switch, which reads as off), so no site's behaviour changes
-unannounced; tasks keep their schedules and random delays. After the
-upgrade, once:
+*Signed packages.* From 0.5.0 on the release is signed (`docs/SIGNING.md`)
+and `install.sh` installs only OxPanel packages signed by the release key
+(§3.0, "Signatures"). A server installed from the unsigned 0.4.0 or older
+packages needs no extra step: only the new packages are checked, against the
+key built into the new `install.sh`; the preflight shows `SHA256SUMS.asc: good
+signature by 6966 D27B …` and `signature ok: oxpanel-daemon-0.5.0-… (key 6966
+D27B 6422 45A7 A363  A88F 8CE1 4D07 CE54 7C3E)`, then the upgrade goes on as
+before (`oxpanel-daemon 0.4.0-1.el9 -> 0.5.0-1.el9`). Nothing is imported into
+the host's rpm database. A bundle whose packages are not signed is refused
+before anything changes (the server keeps running 0.4.0); installing an
+unsigned build needs `--allow-unsigned`, and the run warns. A bundle that
+includes the panel (`make dist PANEL_RPM=…`) has the panel package signed by
+`make sign` too, and the installer checks it the same way. `dnf upgrade
+./oxpanel-daemon-*.rpm` by hand checks no signature (dnf does not check local
+files), so check one first as `docs/SIGNING.md` shows.
+
+*Disk limits on ext4.* Nothing changes until you ask for it. A host whose
+homes are on ext4 reported `disk_quota=false` before and still does after the
+upgrade: the quotas are switched on by `sudo ./install.sh --quota` (once;
+live, no reboot), after which every existing account can be given a limit
+with `tenant set-limits` (accounts without a disk limit keep none). The
+package now recommends `quota` (so a plain `dnf` upgrade with weak
+dependencies installs it; nothing runs it until quotas are switched on). XFS
+hosts see no change: the same commands, the same output.
+
+*Site fixes.* What the upgrade changes by itself: at the first start of the
+new engine every site's Nginx file gains one location, `/.well-known/` served
+as static files (files customers put there were answered 404 before). What it
+does **not** change: sites that existed before keep running `*.php` in
+WordPress upload folders (their records have no switch, which reads as off),
+so no site's behaviour changes unannounced; tasks keep their schedules and
+random delays. After the upgrade, once:
 
 ```sh
 sudo oxpanel-ctl web no-scripts-all             # every site: the switch, and *.php already in upload folders
@@ -2385,6 +2432,12 @@ sudo oxpanel-ctl web no-scripts-all --apply     # switch it on for every site th
 
 Panel 0.5.0 keeps working against the engine (it does not show the new
 tools); `ConfigureVirtualHost` keeps them.
+
+The acceptance rig proves the upgrade from 0.4.0 with a signed release (a
+throwaway key): `INSTALL=upgrade OLD_REF=v0.4.0` (XFS), and with
+`ROOTFS=ext4` (the old engine on an ext4 root, then quotas switched on and a
+limit given to an account the old engine made); phase 12 also checks what the
+site fixes change and leave.
 
 **Uninstall the engine, keep the tenants:** `sudo ./install.sh --uninstall` (asks first;
 `--yes` to skip the question). It removes the engine package (and the panel package, if
