@@ -28,6 +28,7 @@ import time
 import urllib.parse
 
 import mail as mail_drive
+import sitefixes as SF
 import tier1 as T1
 import usability as U
 
@@ -545,6 +546,7 @@ def main():
     mail_drive.bind(sys.modules[__name__])
     U.bind(sys.modules[__name__])
     T1.bind(sys.modules[__name__])
+    SF.bind(sys.modules[__name__])
     pw = {"admin": "Admin-acceptance-passphrase-1", "reseller": "Reseller-acceptance-pass-1",
           "customer": "Customer-acceptance-pass-1"}
     rss0 = None
@@ -833,6 +835,9 @@ echo "php-ok ", PHP_VERSION, " uid=", getmyuid(), " euid=", function_exists('pos
 
     # ------------------------------------------------------------ tier 1 tools (phases/product/tier1.py)
     T1.drive_tier1(url, admin, cust)
+
+    # ------------------------------------------------------------ site fixes, tasks on the minute (phases/product/sitefixes.py)
+    SF.drive_site_fixes(admin, cust)
 
     # ------------------------------------------------------------ usage
     r = cust.get("/api/v1/accounts/alice/usage")
