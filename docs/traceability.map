@@ -1397,22 +1397,27 @@
   sh tests-integration/run-inside.sh --apply switches it on and keeps the folders
   sh tests-acceptance/phases/12-upgrade.sh the old site keeps scripts in upload folders
   sh tests-acceptance/phases/12-upgrade.sh --apply switches every old site on
+  sh tests-acceptance/phases/product/sitefixes.py answers 403 from Nginx and never runs
+  sh tests-acceptance/phases/product/sitefixes.py an image in wp-content/uploads answers 200
 [Web tools] Blocked paths
   unit webtools/folders blocked_paths_name_a_folder_or_a_file
   unit webtools/tests folder_lists_through_the_service
   sh tests-integration/run-inside.sh a blocked folder answers 403
   sh tests-integration/run-inside.sh and every way into it
+  sh tests-acceptance/phases/product/sitefixes.py a blocked file blocks exactly that path
 [Web tools] Application folders
   unit webtools/tests folder_rules_render_before_php_and_inside_protected_folders
   unit webtools/tests the_installer_sets_up_the_site_and_removal_takes_its_folder_back
   unit apps/tests install_end_to_end_places_the_release_as_planned
   sh tests-integration/run-inside.sh now it goes to /blog/index.php
   sh tests-acceptance/phases/24-tier1-apps.sh the first post answers 200 at its pretty link
+  sh tests-acceptance/phases/product/sitefixes.py /blog/some-pretty-link reaches /blog/index.php
 [Web tools] Paths never shadow each other
   unit webtools/folders layouts_where_a_location_would_shadow_another_are_refused
   unit webtools/tests folder_lists_through_the_service
   it crash_safety_tier1 web_tools_survive_interruption_at_every_command
   sh tests-integration/run-inside.sh a protected folder inside a blocked folder is refused (path_conflict)
+  sh tests-acceptance/phases/product/sitefixes.py panel: protecting /private/members under the blocked /private is 409 path_conflict
 [Virtual hosts (Nginx)] `/.well-known/` files
   unit webtools/tests well_known_files_are_static_for_every_site
   sh tests-integration/run-inside.sh well-known files are served
@@ -1422,6 +1427,8 @@
   unit task tasks_on_the_minute_need_the_accounts_allowance
   sh tests-integration/run-inside.sh its timer starts at second 0, without the random delay
   sh tests-acceptance/phases/26-laravel.sh each run started in the first seconds of its minute
+  sh tests-acceptance/phases/product/sitefixes.py it really started at second 0
+  sh tests-acceptance/phases/product/sitefixes.py a second task on the minute is 409 minute_task_limit
 [PHP (per-tenant PHP-FPM)] Applications above the document root
   sh tests-acceptance/phases/26-laravel.sh PHP-FPM wrote the log in storage/logs, as the account
   sh tests-acceptance/phases/26-laravel.sh PHP-FPM creates, renames, truncates and deletes log files in storage/logs
