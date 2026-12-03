@@ -235,7 +235,7 @@ report() {
     # A part a phase could not test in this run (wordpress.org unreachable, a
     # download that broke off) passes the phase but must not pass unseen.
     local skips
-    skips="$(grep -HE '^info - .*(SKIP|skipped|fixture release instead)' "$OUT"/phases/*.log 2>/dev/null | sed -E 's|^.*/([^/]+)\.log:info - |- `\1`: |' || true)"
+    skips="$(grep -HE '^info - (SKIP |.*(check is|section) skipped|.*fixture release instead)' "$OUT"/phases/*.log 2>/dev/null | sed -E 's|^.*/([^/]+)\.log:info - |- `\1`: |' || true)"
     if [ -n "$skips" ]; then echo "## Not tested in this run (skipped, not failed)"; echo; echo "$skips"; echo; fi
     if [ -s "$OUT/host/system.txt" ]; then echo "## System"; echo; echo '```'; cat "$OUT/host/system.txt"; echo '```'; echo; fi
     echo "## Artifacts"; echo
