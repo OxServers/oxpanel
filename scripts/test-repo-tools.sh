@@ -41,7 +41,7 @@ asA() { OXPANEL_SIGN_KEY="$A" OXPANEL_TEST_RELEASE_KEY_FPR="$A" OXPANEL_TEST_REL
 asB() { OXPANEL_SIGN_KEY="$B" OXPANEL_TEST_RELEASE_KEY_FPR="$B" OXPANEL_TEST_RELEASE_KEY="$T/B.asc" "$@"; }
 repo() { # <release dir> [VAR=value...]: make repo in podman, key A accepted
   local rel="$1"; shift
-  DEV env OXPANEL_RELEASE_DIR="$rel" OXPANEL_REPO_DIR="$W/tree" OXPANEL_TEST_RELEASE_KEY_FPR="$A" "$@" ./scripts/make-repo.sh
+  DEV env OXPANEL_RELEASE_DIR="$rel" OXPANEL_REPO_DIR="${TREE:-$W/tree}" OXPANEL_TEST_RELEASE_KEY_FPR="$A" "$@" ./scripts/make-repo.sh
 }
 
 unshare_rm
@@ -72,8 +72,9 @@ expect_fail "an unsigned release is refused" "is not signed (no SHA256SUMS.asc)"
 release withpanel "$W"/rpms/oxpanel-daemon-0.0.1-*.rpm "$W"/rpms/oxpanel-panel-*.rpm
 asA env OXPANEL_RELEASE_DIR="$W/withpanel" ./scripts/sign-dist.sh >/dev/null
 expect_fail "a release holding the panel package is refused" "holds the panel package" repo "$W/withpanel"
-repo "$W/withpanel" REPO_PANEL=skip >/dev/null
-[ -z "$(find "$W/tree" -name 'oxpanel-panel*')" ] || bad "the panel package went into the tree"
+# (A tree of its own: this copy of 0.0.1 was signed at another second than r1's.)
+TREE="$W/tree-panel" repo "$W/withpanel" REPO_PANEL=skip >/dev/null
+if [ -z "$(find "$W/tree-panel" -name 'oxpanel-daemon*')" ] || [ -n "$(find "$W/tree-panel" -name 'oxpanel-panel*')" ]; then bad "the panel package went into the tree"; fi
 ok "with REPO_PANEL=skip the panel is left out"
 repo "$W/r1" >/dev/null
 for f in install.sh RPM-GPG-KEY-oxpanel .nojekyll CNAME stable/install.sh stable/latest.json stable/el9/noarch/repodata/repomd.xml; do
