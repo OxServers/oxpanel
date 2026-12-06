@@ -94,7 +94,8 @@ case "$INSTALL" in
     podman image exists "$DEV" || { say "building dev image $DEV"; podman build -t "$DEV" -f "$ROOT/tests-integration/Containerfile" "$ROOT/tests-integration" >/dev/null; }
     "$ROOT/scripts/dev.sh" sh -c 'command -v createrepo_c' >/dev/null || die "the dev image $DEV has no createrepo_c: make image (OXPANEL_DEV_IMAGE=$DEV)"
     say "building the release (make dist) and release 2 of the same version from the working tree"
-    (cd "$ROOT" && ./scripts/dev.sh ./scripts/build-rpm.sh >/dev/null && ./scripts/make-dist.sh >/dev/null)
+    # Engine only: the panel never goes into the repository (it comes from a file).
+    (cd "$ROOT" && ./scripts/dev.sh ./scripts/build-rpm.sh >/dev/null && PANEL_RPM= ./scripts/make-dist.sh >/dev/null)
     (cd "$ROOT" && ./scripts/dev.sh env OXPANEL_RPM_RELEASE=2 OXPANEL_RPM_OUT=dist/acceptance-next ./scripts/build-rpm.sh >/dev/null)
     say "building the old RPM (${OLD_REF:-v0.5.0})"; (cd "$ROOT" && ./scripts/build-old-rpm.sh "${OLD_REF:-v0.5.0}" >/dev/null)
     rm -rf "$ROOT/dist/acceptance-panels"
