@@ -122,6 +122,74 @@ case "$INSTALL" in
     check "the second run changes nothing" bash -c 'grep -q "^RESULT: ok changes=0 " install-2.log'
     check "the second run creates no second administrator and prints no password" bash -c '! grep -q "one-time password" install-2.log && grep -q "already has an administrator" install-2.log'
     ;;
+  repo)
+    # The one-line install from the signed repository (served in this VM by
+    # phase 08's server), with the panel from a local file as on the owner's
+    # servers (the panel is never in the public repository).
+    source phases/repo-lib.sh
+    check "the test repository is served" repo_up
+    repo_serve v2
+    check "install firewalld and start it (a host that has a firewall)" bash -c 'dnf -y -q install firewalld && systemctl enable --now firewalld'
+    PANEL_OLD="$(ls repo/panels/old/oxpanel-panel-*.rpm 2>/dev/null | head -1)"
+    PANELF=(); if [ -n "$PANEL_OLD" ]; then PANELF=(--panel-rpm "$PWD/$PANEL_OLD"); else info "SKIP the panel part: no panel packages (PANEL_RPM, OLD_PANEL_RPM)"; fi
+    mkdir -p /etc/systemd/system/oxpanel-daemon.service.d
+    printf '[Service]\nEnvironment=OXPANEL_MAIL_PORT25_CHECK=off\nEnvironment=OXPANEL_ACME_DIRECTORY_URL=https://127.0.0.1:9/directory\n' \
+      > /etc/systemd/system/oxpanel-daemon.service.d/50-acceptance-offline.conf
+    start=$(date +%s)
+    info "curl -fsSL $REPO_URL/install.sh | sudo bash -s -- --yes ${PANELF[*]}"
+    one_liner --yes "${PANELF[@]}" > install-1.log 2>&1; rc=$?
+    echo "--- install-1.log (password masked) ---"; sed 's/\(one-time password: *\).*/\1<masked>/' install-1.log; echo "---------------------"
+    [ "$rc" = 0 ] || fail "the one-line install exited $rc"
+    ok "the one-line install from the repository ran clean ($(( $(date +%s) - start ))s)"
+    check "it ran unattended, read from a pipe" grep -q 'read from a pipe: unattended' install-1.log
+    check "it checked the engine from the repository against the (test) key before installing" grep -q 'signature ok: oxpanel-daemon-0.5.1-1.el9.x86_64.rpm (key .*from the repository)' install-1.log
+    check "the newest stable version is installed (0.5.1-1; 0.5.1-2 is only in testing)" test "$(engine_v)" = 0.5.1-1.el9
+    check "the rest of the run was done by the installer of the package" bash -c 'grep -q "continuing with the installer of the new package" install-1.log && grep -q "^OxPanel installer .*from oxpanel-daemon-0.5.1-1.el9" install-1.log'
+    check "every stage ran" bash -c 'for s in preflight nodejs engine selinux nginx mariadb php panel daemon panelweb firewall verify; do grep -q "^\[$s\]" install-1.log || { echo "stage $s missing"; exit 1; }; done'
+    check "RESULT ok, no warning" grep -q '^RESULT: ok changes=[1-9][0-9]* warnings=0 ' install-1.log
+    check "the repository file: not enabled for dnf, metadata and packages checked against the local key" bash -c "f=/etc/yum.repos.d/oxpanel.repo; grep -qx enabled=0 \$f && grep -qx gpgcheck=1 \$f && grep -qx repo_gpgcheck=1 \$f && grep -qx 'gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-oxpanel' \$f && grep -qxF 'baseurl=$REPO_URL/stable/el9/\$basearch/' \$f && grep -qx '# oxpanel-root=$REPO_URL' \$f && grep -qx '# oxpanel-channel=stable' \$f"
+    check "the key file is the trusted key, written by the installer (not downloaded)" cmp /etc/pki/rpm-gpg/RPM-GPG-KEY-oxpanel repo/test-key.asc
+    check "dnf itself reads the repository with its checks (dnf --enablerepo=oxpanel)" bash -c 'dnf -q -y --enablerepo=oxpanel --showduplicates list available oxpanel-daemon 2>&1 | grep -q "0.5.0-1.el9"'
+    check "a plain dnf repolist does not use it (enabled=0)" bash -c '! dnf -q repolist | grep -q "^oxpanel "'
+    check "dnf repolist --all shows it" bash -c 'dnf -q repolist --all | grep -q "^oxpanel "'
+    info "installed package signature: RSAHEADER $(rpm -q --qf '%{RSAHEADER:pgpsig}' oxpanel-daemon) | SIGPGP $(rpm -q --qf '%{SIGPGP:pgpsig}' oxpanel-daemon)"
+    check "the installed package carries the (test) key's signature" bash -c "rpm -q --qf '%{RSAHEADER:pgpsig}' oxpanel-daemon | grep -qi 'Key ID $TEST_KEYID'"
+    check "oxpanel-update and the installer came with the package" bash -c 'rpm -qf /usr/sbin/oxpanel-update | grep -q ^oxpanel-daemon && rpm -qf /usr/share/oxpanel/install.sh | grep -q ^oxpanel-daemon && rpm -V oxpanel-daemon'
+    check "the summary says how to update" grep -q "^Updates come from $REPO_URL (channel stable): sudo oxpanel-update" install-1.log
+    if [ -n "$PANEL_OLD" ]; then
+      check "the panel from the file is installed, its signature checked" bash -c "grep -q 'signature ok: $(basename "$PANEL_OLD")' install-1.log && rpm -q --qf '%{VERSION}-%{RELEASE}' oxpanel-panel | grep -qx \"\$(rpm -qp --qf '%{VERSION}-%{RELEASE}' $PANEL_OLD)\""
+      check "its engine requirement was checked first" grep -q 'panel requirement met: oxpanel-daemon' install-1.log
+      check "the panel answers over HTTPS" grep -q 'panel answers over HTTPS' install-1.log
+      check "the panel's one-time password is not in the log file" bash -c "p=\$(sed -n 's/^  one-time password: *//p' install-1.log); test -n \"\$p\" && ! grep -qF -- \"\$p\" /var/log/oxpanel-install.log"
+    fi
+    bash /usr/share/oxpanel/install.sh --yes > install-2.log 2>&1; rc=$?
+    tail -5 install-2.log
+    check "a second run (the package's installer) changes nothing" bash -c "test $rc = 0 && grep -q '^RESULT: ok changes=0 ' install-2.log"
+    ;;
+  repo-upgrade)
+    # The previous release (OLD_REF, 0.5.0) installed the way it was: from its
+    # signed bundle with its own install.sh (OLD_FROM=bundle), or by that
+    # install.sh from a repository (--repo-url, OLD_FROM=repo; never tried
+    # before 0.5.1). Phase 13 switches it to the repository and updates it.
+    source phases/repo-lib.sh
+    check "install firewalld and start it (a host that has a firewall)" bash -c 'dnf -y -q install firewalld && systemctl enable --now firewalld'
+    if [ "${OLD_FROM:-bundle}" = repo ]; then
+      check "the test repository is served (state v1: only the old release)" repo_up
+      repo_serve v1
+      rm -rf oldinst; mkdir oldinst
+      check "download the old release's install.sh and key from the repository" bash -c "cd oldinst && curl -fsSLO $REPO_URL/install.sh && curl -fsSLO $REPO_URL/RPM-GPG-KEY-oxpanel"
+      check "it is the old installer" grep -q '^INSTALLER_VERSION="0.5.0"' oldinst/install.sh
+      bash oldinst/install.sh --yes --repo-url "$REPO_URL/stable/el9/x86_64/" > install-1.log 2>&1; rc=$?
+    else
+      check "the old release bundle is signed" test -s repo/old-release/SHA256SUMS.asc
+      bash repo/old-release/install.sh --yes > install-1.log 2>&1; rc=$?
+    fi
+    echo "--- install-1.log ---"; tail -40 install-1.log; echo "---------------------"
+    [ "$rc" = 0 ] || fail "the old installer exited $rc"
+    check "the old engine is installed (0.5.0)" bash -c "rpm -q --qf '%{VERSION}' oxpanel-daemon | grep -qx 0.5.0"
+    check "the old installer reports success" grep -q '^RESULT: ok' install-1.log
+    info "old install from: ${OLD_FROM:-bundle}; repository file: $(tr '\n' ' ' < /etc/yum.repos.d/oxpanel.repo 2>/dev/null || echo none)"
+    ;;
   upgrade)
     OLD=$(ls old-rpms/oxpanel-daemon-[0-9]*.el9.x86_64.rpm 2>/dev/null | grep -vE 'debuginfo|debugsource' | head -1)
     [ -n "$OLD" ] || fail "no old RPM found in $(pwd)/old-rpms"
@@ -129,7 +197,7 @@ case "$INSTALL" in
     check "enable the Node.js 22 module stream" dnf -y -q module enable nodejs:22
     check "dnf install of the old RPM" dnf -y -q install "./$OLD"
     check "enable and start services" systemctl enable --now nginx oxpanel-daemon
-    check "the old engine is what is installed (0.2.x, 0.3.0-0.3.2 with email, or 0.4.x)" bash -c "rpm -q --qf '%{VERSION}' oxpanel-daemon | grep -Eq '^0\.(2\.|3\.[0-2]$|4\.)'"
+    check "the old engine is what is installed (0.2.x, 0.3.0-0.3.2 with email, 0.4.x or 0.5.0)" bash -c "rpm -q --qf '%{VERSION}' oxpanel-daemon | grep -Eq '^0\.(2\.|3\.[0-2]$|4\.|5\.0$)'"
     info "old version: $(oxpanel-daemon --version)"
     ;;
   git)
@@ -169,7 +237,7 @@ check "DNS tools for the checks (dig, delv, dnssec-dsfromkey)" dnf -y -q install
 if [ "$INSTALL" = upgrade ]; then
   info "MariaDB comes with the upgrade (phase 12)"
 else
-  if [ "$INSTALL" != installer ] && [ "$INSTALL" != product ]; then
+  if [ "$INSTALL" != installer ] && [ "$INSTALL" != product ] && [ "$INSTALL" != repo ] && [ "$INSTALL" != repo-upgrade ]; then
     handbook_block "### 3.5 " > install-mariadb.sh
     [ -s install-mariadb.sh ] || fail "could not extract the §3.5 MariaDB block from HANDBOOK.md"
     if ! bash -e install-mariadb.sh > install-mariadb.log 2>&1; then tail -30 install-mariadb.log; fail "handbook §3.5 MariaDB block failed"; fi

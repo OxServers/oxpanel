@@ -141,7 +141,7 @@ run_remote() { # <label> <timeout> <remote command>
   if [ "$status" != OK ]; then echo "----- $label (last 25 lines) -----"; tail -25 "$OUT/phases/$label.log"; echo "-----"; fi
   [ "$status" = OK ]
 }
-phase_env() { remote_env INSTALL GIT_URL GIT_REF SOAK_N CONTINUE OXPANEL_TEST_RELEASE_KEY_FPR; }
+phase_env() { remote_env INSTALL GIT_URL GIT_REF SOAK_N CONTINUE OXPANEL_TEST_RELEASE_KEY_FPR OLD_FROM; }
 run_phase() { # <NN> → script name
   local n="$1" script rc=0
   case "$n" in
@@ -152,6 +152,9 @@ run_phase() { # <NN> → script name
           if vm_wait_ssh 300; then run_remote 05-ext4-root-post "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/05-ext4-root-post.sh" || rc=$?
           else P_NUM+=(05); P_NAME+=(ext4-root-post); P_STATUS+=(NO-SSH); P_SECS+=(300); P_OK+=(0); P_FAIL+=("VM did not come back after reboot"); rc=1; fi
         fi;;
+    # The signed repository (INSTALL=repo): refusals on a fresh host; 13: updates.
+    08) run_remote 08-repo-refusals "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/08-repo-refusals.sh" || rc=$?;;
+    13) run_remote 13-repo-update "$INSTALL_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/13-repo-update.sh" || rc=$?;;
     09) run_remote 09-signatures "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/09-signatures.sh" || rc=$?;;
     10) run_remote 10-install "$INSTALL_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/10-install.sh" || rc=$?;;
     # ROOTFS=ext4: disk limits on the in-use ext4 root, switched on without a reboot.
@@ -266,7 +269,7 @@ fi
 
 log "copying test payload"
 vm_ssh 'mkdir -p /root/acc/phases /root/acc/rpms'
-vm_scp "$HERE"/phases/*.sh /root/acc/phases/
+vm_scp "$HERE"/phases/*.sh "$HERE"/phases/*.py /root/acc/phases/
 vm_scp "$HERE"/phases/attack /root/acc/phases/
 vm_scp "$HERE"/phases/product /root/acc/phases/
 vm_scp "$WORK/tests-integration/run-inside.sh" "$WORK/tests-integration/mail-client.py" "$WORK/tests-integration/db-browser-client.py" "$WORK/docs/HANDBOOK.md" "$WORK/install.sh" /root/acc/
@@ -283,6 +286,11 @@ fi
 if { [ "$INSTALL" = installer ] || [ "$INSTALL" = upgrade ]; } && [ -d "$WORK/dist/signing-cases" ]; then
   vm_ssh 'mkdir -p /root/acc/signing-cases'
   vm_scp "$WORK"/dist/signing-cases/. /root/acc/signing-cases/
+fi
+if [ "$INSTALL" = repo ] || [ "$INSTALL" = repo-upgrade ]; then
+  [ -d "$WORK/dist/acceptance-repo/states/v2" ] || die "no dist/acceptance-repo (scripts/test-sign-repo.sh makes it)"
+  vm_ssh 'mkdir -p /root/acc/repo'
+  vm_scp "$WORK"/dist/acceptance-repo/. /root/acc/repo/
 fi
 if [ "$INSTALL" = upgrade ] && ls "$WORK"/dist/old-panel/oxpanel-panel-[0-9]*.rpm >/dev/null 2>&1; then
   vm_ssh 'mkdir -p /root/acc/old-panel'

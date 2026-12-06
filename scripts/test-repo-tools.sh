@@ -87,7 +87,7 @@ repo "$W/r2" >/dev/null
 [ "$(find "$W/tree/stable" -name 'oxpanel-daemon-*.rpm' | wc -l)" = 2 ] || bad "the earlier version is not kept"
 ok "a new release is added next to the earlier one"
 repo "$W/r2" CHANNEL=testing >/dev/null
-[ -e "$W/tree/testing/el9/noarch/repodata/repomd.xml" ] && grep -q '"channel": "testing"' "$W/tree/testing/latest.json" || bad "no testing channel"
+if [ ! -e "$W/tree/testing/el9/noarch/repodata/repomd.xml" ] || ! grep -q '"channel": "testing"' "$W/tree/testing/latest.json"; then bad "no testing channel"; fi
 ok "CHANNEL=testing fills a channel of its own"
 sleep 1; release r2y "$W"/rpms/oxpanel-daemon-0.0.2-*.rpm; asA env OXPANEL_RELEASE_DIR="$W/r2y" ./scripts/sign-dist.sh >/dev/null
 expect_fail "a different package under a name already published is refused" "A published package never changes" repo "$W/r2y"

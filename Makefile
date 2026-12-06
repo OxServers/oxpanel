@@ -62,7 +62,7 @@ deny:
 check: fmt-check clippy test deny traceability shellcheck
 
 shellcheck:
-	$(DEV) sh -c 'command -v shellcheck >/dev/null || { echo "shellcheck is missing from the dev image: run make image" >&2; exit 1; }; shellcheck -x install.sh scripts/make-dist.sh scripts/sign-lib.sh scripts/sign-dist.sh scripts/test-sign-dist.sh scripts/build-old-rpm.sh scripts/make-repo.sh scripts/sign-repo.sh scripts/test-repo-tools.sh scripts/build-fake-rpm.sh'
+	$(DEV) sh -c 'command -v shellcheck >/dev/null || { echo "shellcheck is missing from the dev image: run make image" >&2; exit 1; }; shellcheck -x install.sh scripts/make-dist.sh scripts/sign-lib.sh scripts/sign-dist.sh scripts/test-sign-dist.sh scripts/build-old-rpm.sh scripts/make-repo.sh scripts/sign-repo.sh scripts/test-repo-tools.sh scripts/build-fake-rpm.sh scripts/test-sign-repo.sh scripts/build-rpm.sh packaging/oxpanel-update'
 
 traceability:
 	./scripts/traceability.sh

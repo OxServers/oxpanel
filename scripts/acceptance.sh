@@ -11,6 +11,12 @@
 #                                        tenants and sites, then upgrade with the release's install.sh
 #   ROOTFS=ext4 INSTALL=installer make acceptance   the VM's root (holding /home) becomes ext4 first
 #                                        (phase 05), the commonest VPS layout; phase 14 proves disk limits there
+#   INSTALL=repo PANEL_RPM=… OLD_PANEL_RPM=… make acceptance   the signed repository (served over HTTPS in
+#                                        the VM): refusals, the one-line install with a panel from a file,
+#                                        oxpanel-update (engine, then a newer panel file), rollback
+#   INSTALL=repo-upgrade OLD_REF=v0.5.0 [OLD_FROM=bundle|repo] make acceptance   the old release from its
+#                                        bundle (or, OLD_FROM=repo, by its own install.sh --repo-url), then
+#                                        switched to the repository and updated with oxpanel-update
 #   KEEP=1 make acceptance               leave the VM running afterwards
 #   PHASES="30 60" SOAK_N=50 GIT_REF=<branch|sha> TARGET=user@host I_UNDERSTAND=1 …
 set -euo pipefail
@@ -29,10 +35,12 @@ case "${ROOTFS:-xfs}:${INSTALL:-git}" in
   *:installer) DEFAULT_PHASES="09 10 15 16 17 18 20 22 23 24 26 30 40 50 60 70 80 90 95";;
   *:upgrade) DEFAULT_PHASES="10 12 18 20 30";;
   *:product) DEFAULT_PHASES="10 25 20 30 60 95";;
+  *:repo) DEFAULT_PHASES="08 10 13";;   # 13 ends with --uninstall
+  *:repo-upgrade) DEFAULT_PHASES="10 13 30";;
   *) DEFAULT_PHASES="10 15 18 20 22 23 24 26 30 40 50 60 70 80 90";;
 esac
 export PHASES="${PHASES:-$DEFAULT_PHASES}" SOAK_N="${SOAK_N:-20}" I_UNDERSTAND="${I_UNDERSTAND:-0}" REFRESH_IMAGE="${REFRESH_IMAGE:-0}"
-export GIT_URL="${GIT_URL:-}" GIT_REF="${GIT_REF:-}" VM_CPUS="${VM_CPUS:-}" VM_MEM="${VM_MEM:-}"
+export GIT_URL="${GIT_URL:-}" GIT_REF="${GIT_REF:-}" VM_CPUS="${VM_CPUS:-}" VM_MEM="${VM_MEM:-}" OLD_FROM="${OLD_FROM:-bundle}"
 export PHASE_TIMEOUT="${PHASE_TIMEOUT:-900}" INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-2400}" TARGET_PORT="${TARGET_PORT:-22}"
 say() { echo "[acceptance] $*" >&2; }
 # The rig builds and test-signs its release in a folder of its own: dist/release
@@ -79,6 +87,22 @@ case "$INSTALL" in
     say "building the release with the panel (make dist PANEL_RPM=...) from the working tree"
     (cd "$ROOT" && ./scripts/dev.sh ./scripts/build-rpm.sh >/dev/null && PANEL_RPM="$PANEL_RPM" OXPANEL_RELEASE_DIR="$REL" ./scripts/make-dist.sh >/dev/null)
     say "release: $(cd "$REL" && ls | tr '\n' ' ')";;
+  repo|repo-upgrade)
+    # The repository: the release under test (0.5.1-1), the same version as
+    # release 2 (what an update brings), the previous release (OLD_REF), signed
+    # and arranged into repository states by scripts/test-sign-repo.sh.
+    podman image exists "$DEV" || { say "building dev image $DEV"; podman build -t "$DEV" -f "$ROOT/tests-integration/Containerfile" "$ROOT/tests-integration" >/dev/null; }
+    "$ROOT/scripts/dev.sh" sh -c 'command -v createrepo_c' >/dev/null || die "the dev image $DEV has no createrepo_c: make image (OXPANEL_DEV_IMAGE=$DEV)"
+    say "building the release (make dist) and release 2 of the same version from the working tree"
+    (cd "$ROOT" && ./scripts/dev.sh ./scripts/build-rpm.sh >/dev/null && ./scripts/make-dist.sh >/dev/null)
+    (cd "$ROOT" && ./scripts/dev.sh env OXPANEL_RPM_RELEASE=2 OXPANEL_RPM_OUT=dist/acceptance-next ./scripts/build-rpm.sh >/dev/null)
+    say "building the old RPM (${OLD_REF:-v0.5.0})"; (cd "$ROOT" && ./scripts/build-old-rpm.sh "${OLD_REF:-v0.5.0}" >/dev/null)
+    rm -rf "$ROOT/dist/acceptance-panels"
+    if [ -n "${PANEL_RPM:-}" ]; then
+      [ -f "$PANEL_RPM" ] && [ -f "${OLD_PANEL_RPM:-}" ] || die "INSTALL=$INSTALL with a panel needs PANEL_RPM and OLD_PANEL_RPM (the panel is updated from one file to the other)"
+      mkdir -p "$ROOT/dist/acceptance-panels"; cp -f "$OLD_PANEL_RPM" "$ROOT/dist/acceptance-panels/old.rpm"; cp -f "$PANEL_RPM" "$ROOT/dist/acceptance-panels/new.rpm"
+      say "panels (local files, never in the repository): $(basename "$OLD_PANEL_RPM") -> $(basename "$PANEL_RPM")"
+    fi;;
   git)
     if [ -z "$GIT_REF" ]; then
       branch="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
@@ -92,7 +116,7 @@ case "$INSTALL" in
       say "WARNING: local HEAD is not pushed to origin/$ref; the VM will test $(git -C "$ROOT" rev-parse --short "origin/$ref")"
     fi
     say "git install: ${GIT_URL:-https://github.com/OxServers/oxpanel.git} @ ${GIT_REF:-main}";;
-  *) die "INSTALL must be git, rpm, installer, upgrade or product";;
+  *) die "INSTALL must be git, rpm, installer, upgrade, product, repo or repo-upgrade";;
 esac
 
 # A release bundle is signed as a real one is, by scripts/sign-dist.sh, but with
@@ -106,13 +130,18 @@ case "$INSTALL" in
     OXPANEL_TEST_RELEASE_KEY_FPR="$("$ROOT/scripts/test-sign-dist.sh" 2>"$ROOT/dist/test-sign.log" | tail -1)" \
       || { tail -20 "$ROOT/dist/test-sign.log" >&2; die "could not sign the release with a test key (see dist/test-sign.log)"; }
     say "release signed with test key $OXPANEL_TEST_RELEASE_KEY_FPR";;
+  repo|repo-upgrade)
+    say "signing the releases and the repository states with a throwaway test key (scripts/test-sign-repo.sh)"
+    OXPANEL_TEST_RELEASE_KEY_FPR="$("$ROOT/scripts/test-sign-repo.sh" 2>"$ROOT/dist/test-sign.log" | tail -1)" \
+      || { tail -20 "$ROOT/dist/test-sign.log" >&2; die "could not prepare the repository with a test key (see dist/test-sign.log)"; }
+    say "repository signed with test key $OXPANEL_TEST_RELEASE_KEY_FPR";;
 esac
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"; OUT="$ROOT/dist/acceptance/$STAMP"; mkdir -p "$OUT"; ln -sfn "$STAMP" "$ROOT/dist/acceptance/latest"
 ARGS=(--security-opt label=disable -v "$ROOT:/work:ro" -v oxpanel-images:/cache -v "$OUT:/out"
       -e ROOTFS -e INSTALL -e KEEP -e ACCEL -e TARGET -e CONTINUE -e PHASES -e SOAK_N -e I_UNDERSTAND -e REFRESH_IMAGE
       -e GIT_URL -e GIT_REF -e VM_CPUS -e VM_MEM -e PHASE_TIMEOUT -e INSTALL_TIMEOUT -e TARGET_PORT
-      -e OXPANEL_TEST_RELEASE_KEY_FPR)
+      -e OXPANEL_TEST_RELEASE_KEY_FPR -e OLD_FROM)
 [ -z "$TARGET" ] && [ "$ACCEL" = kvm ] && ARGS+=(--device /dev/kvm)
 if [ -n "${TARGET_KEY:-}" ]; then ARGS+=(-v "$TARGET_KEY:/target-key:ro" -e TARGET_KEY=/target-key); fi
 say "run directory: dist/acceptance/$STAMP"

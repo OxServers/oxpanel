@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Build the oxpanel-daemon RPM from the current working tree (uncommitted changes
 # included). Runs inside the AlmaLinux 9 dev container; invoked by `make rpm`.
+# Test builds (the acceptance rig): OXPANEL_RPM_RELEASE=2 builds release 2 of
+# the same version, OXPANEL_RPM_OUT=dist/<folder> puts it elsewhere.
 set -euo pipefail
 WORK=/work
 VER="$(sed -n 's/^version = "\(.*\)"/\1/p' "$WORK/Cargo.toml" | head -1)"
@@ -12,9 +14,12 @@ rm -rf "$TOP"; mkdir -p "$TOP"/{SOURCES,SPECS,BUILD,BUILDROOT,RPMS,SRPMS}
 tar -C "$WORK" --exclude=./target --exclude=./.git --exclude=./dist \
     --transform "s,^\./,oxpanel-$VER/," -czf "$TOP/SOURCES/oxpanel-daemon-$VER.tar.gz" .
 cp "$WORK/packaging/oxpanel-daemon.spec" "$TOP/SPECS/"
-rpmbuild --define "_topdir $TOP" -bb "$TOP/SPECS/oxpanel-daemon.spec" > "$TOP/rpmbuild.log" 2>&1 \
+RELDEF=()
+if [ -n "${OXPANEL_RPM_RELEASE:-}" ]; then RELDEF=(--define "oxpanel_release $OXPANEL_RPM_RELEASE"); fi
+rpmbuild --define "_topdir $TOP" "${RELDEF[@]}" -bb "$TOP/SPECS/oxpanel-daemon.spec" > "$TOP/rpmbuild.log" 2>&1 \
     || { tail -40 "$TOP/rpmbuild.log" >&2; exit 1; }
-mkdir -p "$WORK/dist/rpms"
-rm -f "$WORK"/dist/rpms/oxpanel-daemon-*.rpm
-cp "$TOP"/RPMS/x86_64/oxpanel-daemon-*.rpm "$WORK/dist/rpms/"
-ls -1 "$WORK/dist/rpms/"
+OUT="$WORK/${OXPANEL_RPM_OUT:-dist/rpms}"
+mkdir -p "$OUT"
+rm -f "$OUT"/oxpanel-daemon-*.rpm
+cp "$TOP"/RPMS/x86_64/oxpanel-daemon-*.rpm "$OUT/"
+ls -1 "$OUT/"
