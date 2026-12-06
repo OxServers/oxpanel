@@ -557,7 +557,7 @@ JSON
   # must hold is that nothing *stays*: wait up to 30 s for the directories to empty.
   acme_dirs_empty() { local i; for i in $(seq 1 150); do [ -z "$(find /var/lib/oxpanel-acme/challenges /var/lib/oxpanel-acme/csr /var/lib/oxpanel-acme/issued -mindepth 1)" ] && return 0; sleep 0.2; done; find /var/lib/oxpanel-acme/challenges /var/lib/oxpanel-acme/csr /var/lib/oxpanel-acme/issued -mindepth 1; return 1; }
   check "ACME: no challenge, request, reply or pending key is left behind" bash -c "$(declare -f acme_dirs_empty); acme_dirs_empty && ! ls /etc/pki/oxpanel/*.pending >/dev/null 2>&1"
-  check "ACME: the client ran as oxpanel-acme (it owns its account key, 0600)" bash -c 'test "$(stat -c "%U %a" /var/lib/oxpanel-acme/account/*.pk8)" = "oxpanel-acme 600"'
+  check "ACME: the client ran as oxpanel-acme (it owns its account key, 0600)" bash -c 'test "$(stat -c "%U %a" /var/lib/oxpanel-acme/account/*.pk8)" = "oxpanel-acme 600" || { ls -ln --full-time /var/lib/oxpanel-acme/account; exit 1; }'
   check "ACME: the client's account cannot read any site key" bash -c '! setpriv --reuid=oxpanel-acme --regid=oxpanel-acme --clear-groups -- cat /etc/pki/oxpanel/acme.test.key >/dev/null 2>&1'
   check "ACME: the client's output reached the journal" bash -c 'journalctl --no-pager -u oxpanel-acme-acme.test.service | grep -q "certificate issued"'
   check "ACME: not drift" grep -q '^drifts=0$' <(oxpanel-ctl host reconcile)
