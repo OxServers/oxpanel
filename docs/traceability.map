@@ -996,6 +996,27 @@
   sh tests-acceptance/phases/09-signatures.sh it says SHA256SUMS.asc does not match
   sh tests-acceptance/phases/17-installer-options.sh --allow-unsigned accepts it, and the warning counts in RESULT
   sh tests-acceptance/phases/12-upgrade.sh the new package's signature was checked (the installed one was not signed), with no warning about it
+[Operations] Signed repository and one-line install
+  sh tests-acceptance/phases/08-repo-refusals.sh gpgv: a good signature of install.sh
+  sh tests-acceptance/phases/08-repo-refusals.sh and no directory listing (like GitHub Pages)
+  sh tests-acceptance/phases/08-repo-refusals.sh it says why
+  sh tests-acceptance/phases/08-repo-refusals.sh packages, keys, repository files, units, firewall, dnf history unchanged
+  sh tests-acceptance/phases/08-repo-refusals.sh unreachable: nothing changed
+  sh tests-acceptance/phases/08-repo-refusals.sh --check changed nothing
+  sh tests-acceptance/phases/10-install.sh it checked the engine from the repository against the (test) key before installing
+  sh tests-acceptance/phases/10-install.sh the repository file: not enabled for dnf, metadata and packages checked against the local key
+  sh tests-acceptance/phases/10-install.sh the installed package carries the (test) key's signature
+  sh tests-acceptance/phases/10-install.sh dnf itself reads the repository with its checks (dnf --enablerepo=oxpanel)
+[Operations] Updates from the repository
+  sh tests-acceptance/phases/13-repo-update.sh oxpanel-update ran clean
+  sh tests-acceptance/phases/13-repo-update.sh the installer steps were run by the new package's installer
+  sh tests-acceptance/phases/13-repo-update.sh in the right order: the engine first, then the panel
+  sh tests-acceptance/phases/13-repo-update.sh a panel that needs a newer engine than the repository offers is refused before anything changes
+  sh tests-acceptance/phases/13-repo-update.sh a plain 'dnf upgrade oxpanel-daemon' does not touch OxPanel (the repository is not enabled for dnf)
+  sh tests-acceptance/phases/13-repo-update.sh the engine and its process are unchanged
+  sh tests-acceptance/phases/13-repo-update.sh oxpanel-update --to 0.5.1-1 goes back
+  sh tests-acceptance/phases/13-repo-update.sh the switch ran clean
+  sh tests-acceptance/phases/13-repo-update.sh a second oxpanel-update changes nothing
 [Operations] Release and installer
   sh tests-acceptance/phases/17-installer-options.sh an unknown stage in --only is refused (a typo never runs nothing quietly)
   sh tests-acceptance/phases/17-installer-options.sh --only dns,firewall (the handbook's command) opens 53 for it

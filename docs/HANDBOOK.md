@@ -1,6 +1,6 @@
 # OxPanel engine handbook
 
-Installation, configuration and operation of `oxpanel-daemon` v0.5.0 on
+Installation, configuration and operation of `oxpanel-daemon` v0.5.1 on
 AlmaLinux 9. Every command in this handbook has been run as written; where a
 step is only verifiable on a real host (SELinux, `PrivateNetwork`) that is said.
 
@@ -65,26 +65,96 @@ not touch an account, unit or Nginx file it has no record for.
 ### 3.0 The installer (recommended)
 
 On a fresh AlmaLinux 9 host (x86_64, SELinux enforcing recommended) one command
-does everything §3.1 to §3.5 and §9.1 describe by hand. The release is a directory
-(`make dist` builds it and `make sign` signs it; see §11 and `docs/SIGNING.md`):
-the engine RPM, `install.sh`, this handbook, the release key `RPM-GPG-KEY-oxpanel`,
-a `SHA256SUMS` file and its signature `SHA256SUMS.asc`.
+does everything §3.1 to §3.5 and §9.1 describe by hand. There are two ways to get
+OxPanel onto the server; both end in the same installed host.
+
+#### From the OxPanel repository (the usual way, engine 0.5.1 and later)
+
+The OxPanel repository at `https://repo.oxpanel.io/` holds the signed engine
+packages and the installer. One line installs the newest release:
 
 ```sh
-cd oxpanel-0.5.0-release                 # the directory with install.sh and the RPM
+curl -fsSL https://repo.oxpanel.io/install.sh | sudo bash
+```
+
+What happens: `curl` downloads `install.sh` and hands it to `bash`. The script
+looks up the newest `oxpanel-daemon` in the repository, downloads it and checks
+it against the OxPanel release key **built into the script** (fingerprint
+`6966 D27B 6422 45A7 A363  A88F 8CE1 4D07 CE54 7C3E`), together with the
+repository's own signed index. Only when everything checks does it change the
+host: it saves the key as `/etc/pki/rpm-gpg/RPM-GPG-KEY-oxpanel`, writes
+`/etc/yum.repos.d/oxpanel.repo` (for later updates), installs the very package it
+checked and runs every installer step. Read from a pipe like this, the installer
+asks nothing: it uses the safe defaults, exactly like `--yes`. Options go after
+`bash -s --`:
+
+```sh
+curl -fsSL https://repo.oxpanel.io/install.sh | sudo bash -s -- --mail --mail-hostname mail.example.net --enable-epel
+```
+
+**The careful way: download, check, then run.** If you prefer to read and check
+the script before it runs as root (and to answer its questions yourself):
+
+```sh
+curl -fsSLO https://repo.oxpanel.io/install.sh
+curl -fsSLO https://repo.oxpanel.io/install.sh.asc
+curl -fsSLO https://repo.oxpanel.io/RPM-GPG-KEY-oxpanel
+gpg --show-keys RPM-GPG-KEY-oxpanel     # the fingerprint must be 6966 D27B 6422 45A7 A363  A88F 8CE1 4D07 CE54 7C3E
+gpg --dearmor < RPM-GPG-KEY-oxpanel > oxpanel.gpg
+gpgv --keyring ./oxpanel.gpg install.sh.asc install.sh   # must say: Good signature from "OxServers Packages ..."
+less install.sh                         # read it if you like
+sudo bash install.sh                    # interactive; --help lists every option
+```
+
+Compare the fingerprint with the one in this handbook or the project's
+`README.md`, not with anything from the same download.
+
+If anything is wrong, nothing is changed and the message says why, for example
+`ERROR: the OxPanel repository … cannot be used: its metadata is not signed by
+the OxPanel release key …` or `… cannot be reached …`, always ending with
+`Nothing was installed or changed.` Packages from the repository are never
+installed unsigned (`--allow-unsigned` is for local files only).
+
+Other repository settings: `--channel testing` installs from the testing
+channel (a release before it reaches everyone; for test servers), and
+`--repo-url https://mirror.example.net` (or the environment variable
+`OXPANEL_REPO_URL`) uses a copy of the repository elsewhere. Both are remembered
+in `/etc/yum.repos.d/oxpanel.repo` for later updates. Updating is one command,
+`sudo oxpanel-update` (§12).
+
+**The panel** is not in the public repository: it is copied to the server as a
+file and named on the command line, and the engine still comes from the
+repository:
+
+```sh
+curl -fsSL https://repo.oxpanel.io/install.sh | sudo bash -s -- --panel-rpm /root/oxpanel-panel-0.6.0-1.el9.x86_64.rpm
+```
+
+The panel package is checked against the release key like the engine, and its
+engine requirement (`Requires: oxpanel-daemon >= …`) against the engine version
+being installed, before anything changes.
+
+#### From a release folder
+
+The release is also a folder (`make dist` builds it and `make sign` signs it; see
+§11 and `docs/SIGNING.md`): the engine RPM, `install.sh`, this handbook, the
+release key `RPM-GPG-KEY-oxpanel`, a `SHA256SUMS` file and its signature
+`SHA256SUMS.asc`. Copy it to the server and run the installer in it:
+
+```sh
+cd oxpanel-0.5.1-release                 # the directory with install.sh and the RPM
 sha256sum -c SHA256SUMS                  # catches a damaged copy (the installer checks the signatures)
 sudo ./install.sh                        # interactive: asks the few questions it has
 sudo ./install.sh --yes                  # unattended, with the safe defaults
 sudo ./install.sh --help                 # every option
 ```
 
-The script is plain bash: read it before you run it as root. It downloads nothing
-by itself. The engine RPM is taken from the command line, else from beside the
-script; a dnf repository can be configured in the script (`OXPANEL_REPO_BASEURL`,
-empty until a release repository exists) or given with `--repo-url`.
+The script is plain bash: read it before you run it as root. With an RPM beside
+it (or given on the command line) it uses that and downloads nothing; without
+one it installs from the repository as above.
 
 **Signatures (0.5.0).** Before anything is installed, every OxPanel package of the
-run (the engine RPM, and the panel RPM) must carry a signature by the OxPanel
+run (the engine RPM, from the folder or the repository, and the panel RPM) must carry a signature by the OxPanel
 release key, fingerprint `6966 D27B 6422 45A7 A363  A88F 8CE1 4D07 CE54 7C3E`. The
 key is built into `install.sh` with that fingerprint pinned; `RPM-GPG-KEY-oxpanel`
 beside the script must be the same key, or the run stops. The check uses an rpm
@@ -2215,6 +2285,11 @@ make dist PANEL_RPM=/path/oxpanel-panel-X.rpm   # the same, with the (proprietar
                    # it is built in the panel's own repository and never kept in this one
 make sign          # sign dist/release/ with the release key: the key holder's machine, on the host, not in
                    # podman (gnupg2, rpm-sign); writes SHA256SUMS and SHA256SUMS.asc again (docs/SIGNING.md)
+make repo          # add the signed dist/release to the repository tree dist/repo/ (podman, createrepo_c;
+                   # CHANNEL=stable|testing; refuses a panel package unless REPO_PANEL=skip; docs/RELEASING.md)
+make sign-repo     # sign dist/repo/'s metadata, install.sh and latest.json: the key holder's machine, like make sign
+make test-repo-tools  # make sign, make repo and make sign-repo with throwaway keys, refusals included, and dnf
+                   # reading the result (host: gnupg2, rpm-sign; podman)
 make rpm-old       # RPM of an older commit (OLD_REF=d38bae2) for the upgrade acceptance run
 make acceptance    # REAL AlmaLinux 9 VM (KVM, SELinux enforcing): install like a user, run all phases
 ./scripts/dev.sh cargo <anything>   # run cargo inside the image
@@ -2232,8 +2307,10 @@ workstation; you only need `/dev/kvm` to be readable — and drives it over SSH.
 |---|---|---|
 | `INSTALL=git` | *(default)* | The VM runs this handbook's §3.2 "From source" block **verbatim** (cloned from GitHub), then the §3.4 verification block. This is the "user installing from git" test; it exercises what is on the remote, not your working tree. |
 | `INSTALL=rpm` | | Builds the RPM from your working tree and `dnf install`s it in the VM. Fast path for uncommitted changes and for the packaging. |
-| `INSTALL=installer` | | Builds the release (`make dist`), signs it with a throwaway key made for the run (`scripts/test-sign-dist.sh`, on the workstation: needs `gnupg2` and `rpm-sign`; the phases set `OXPANEL_TEST_RELEASE_KEY_FPR` so that `install.sh` trusts that key, and say so; `upgrade` and `product` do the same), copies `dist/release` into the VM, installs firewalld (a host that has a firewall) and runs `install.sh --yes --quota --no-reboot --fail2ban --enable-epel`; asserts the second run changes nothing; phase 15 reboots and runs the installer again. Default phases add 09 (signatures), 16 (fail2ban) and 95 (uninstall). |
+| `INSTALL=installer` | | Builds the release (`make dist`), signs it with a throwaway key made for the run (`scripts/test-sign-dist.sh`, on the workstation: needs `gnupg2` and `rpm-sign`; the phases set `OXPANEL_TEST_RELEASE_KEY_FPR` so that `install.sh` trusts that key, and say so; `upgrade` and `product` do the same), copies its release (built in `dist/acceptance-release`, never `dist/release`, which may hold a release signed with the real key) into the VM, installs firewalld (a host that has a firewall) and runs `install.sh --yes --quota --no-reboot --fail2ban --enable-epel`; asserts the second run changes nothing; phase 15 reboots and runs the installer again. Default phases add 09 (signatures), 16 (fail2ban) and 95 (uninstall). |
 | `INSTALL=upgrade` | | Installs the 0.1.0 RPM (built from `OLD_REF`, default `d38bae2`, by `make rpm-old`) by hand, creates tenants and sites, then upgrades with the release's `install.sh` (phase 12). Default phases `10 12 20 30`. |
+| `INSTALL=repo` | | The signed repository. Builds the release (0.5.1-1), the same version as release 2 (0.5.1-2, what an update brings) and the previous release (`OLD_REF`, default `v0.5.0`), and arranges them into repository states signed with a throwaway key (`scripts/test-sign-repo.sh`: `make sign`, `make repo`, `make sign-repo` with the test override). The VM serves them to itself over HTTPS (`https://repo.oxacc.test:9443`, a local authority it trusts, static files only and no directory listings, like GitHub Pages); nothing leaves the VM. Phase 08: on the fresh host the one-line install is refused, changing nothing, for changed metadata, metadata signed by another key, a package changed after signing, an unsigned package, a package signed by another key and an unreachable repository; the careful install (`gpgv`) is checked. Phase 10: the one-line install, with the panel from a file (`OLD_PANEL_RPM`). Phase 13: `oxpanel-update` (refused while the metadata is changed; a panel needing a newer engine refused; then the engine and the newer panel from `PANEL_RPM`, in that order), a plain `dnf upgrade` leaving OxPanel alone, rollback to 0.5.1-1 and 0.5.0 and back, uninstall. Default phases `08 10 13`. |
+| `INSTALL=repo-upgrade` | | A server of the previous release (`OLD_REF=v0.5.0`) installed from its signed folder (`OLD_FROM=bundle`, the default) or by its own `install.sh --repo-url` from a repository (`OLD_FROM=repo`), switched to the repository by the hosted installer (`--update`) and updated with `oxpanel-update`; sites answer and reconcile is clean throughout. Default phases `10 13 30`. |
 | `INSTALL=product` | | The whole product: needs `PANEL_RPM=/path/oxpanel-panel-X.rpm` (built in the panel's repository). Builds the release with the panel in it (`make dist PANEL_RPM=…`) and runs `install.sh --yes --fail2ban --enable-epel --mail --mail-hostname mail.oxacc.test --no-mail-antivirus` on a host with firewalld (email on from the start), keeping the first administrator's one-time password it prints; asserts a second run changes nothing and creates no second administrator. The test host never reaches out: a unit drop-in sets `OXPANEL_MAIL_PORT25_CHECK=off` and points `OXPANEL_ACME_DIRECTORY_URL` at nothing before the engine first starts, and while phase 25 drives email a firewall rule refuses connections to port 25 of any other host. Default phases `10 25 20 30 60 95`. With `KEEP=1` the panel is also reachable from the workstation at `https://127.0.0.1:8443/` and the VM's port 443 at `127.0.0.1:8444` (a browser, or the panel's Playwright suites with `make ui-e2e-host`). |
 | `ROOTFS=ext4` | `xfs` | Before anything is installed, phase 05 makes the VM's root an ext4 file system holding `/home` (the cloud image's XFS root copied, labels and all, to a second disk, which becomes the root at a reboot): the commonest VPS layout. Default phases `05 10 14 20 30 60 95` (`INSTALL=installer`), `05 10 12 14 20 30 60` (`INSTALL=upgrade`). |
 | `OLD_REF=v0.4.0` | `v0.2.0` | `INSTALL=upgrade`: the release the old RPM (and its installer) is built from. |
@@ -2299,6 +2376,97 @@ Project rules for contributors are in `oxpanel-daemon/CLAUDE.md`; the
 architecture in `oxpanel-daemon/PROJECT_DETAILS.md`.
 
 ## 12. Upgrading and uninstalling
+
+### 12.1 Updating a server that uses the repository (0.5.1 and later)
+
+One command does the whole update:
+
+```sh
+sudo oxpanel-update --check     # what would change; changes nothing
+sudo oxpanel-update             # the update
+```
+
+`oxpanel-update` comes with the engine package. It:
+
+1. looks up the newest engine in the repository the server was installed from
+   (`/etc/yum.repos.d/oxpanel.repo`: its address and channel), downloads it and
+   checks it against the release key in the installer **already on the server**
+   (a repository that was tampered with cannot change the key that judges it);
+   if anything does not check, it stops and nothing changes;
+2. installs that package (the engine restarts and re-renders its configuration);
+3. hands over to the installer **that came with the new package**, which runs
+   every installer step (§3.0) for the new version: Nginx, SELinux, the
+   firewall, the panel's web server and so on, and checks the result
+   (`host reconcile`). Its last line is `RESULT: ok changes=N warnings=W …`.
+
+An update keeps what the server has. It asks no questions, adds no optional
+feature, and never installs MariaDB, PHP or Node.js on a server that was
+installed without them (`--no-mariadb` and the like are remembered in
+`/var/lib/oxpanel-installer/choices`). A second `oxpanel-update` with nothing new
+changes nothing (`RESULT: ok changes=0`). Read the version's notes below first.
+
+**Nothing updates OxPanel by itself.** The repository file is written with
+`enabled=0`, so `dnf upgrade`, `dnf-automatic` and other unattended updates of
+the operating system keep working as before but never touch OxPanel: a package
+updated without its installer steps could leave the server half updated.
+OxPanel changes only when you run `oxpanel-update` (schedule it yourself if you
+want it automatic, e.g. a weekly timer running `oxpanel-update`; the default is
+no automatic updates). If someone updates the package by hand anyway
+(`dnf --enablerepo=oxpanel upgrade oxpanel-daemon`), the engine keeps running;
+run `sudo oxpanel-update` afterwards and it completes the installer steps (it
+says so).
+
+**The panel from a file.** The panel is not in the public repository. To update
+both, give the new panel package to the same command:
+
+```sh
+sudo oxpanel-update --panel-rpm /root/oxpanel-panel-0.7.0-1.el9.x86_64.rpm
+```
+
+The engine is updated first, then the panel, in one run. Before anything
+changes, the panel's engine requirement is compared with the engine version the
+run will leave: a panel that needs a newer engine than the repository offers is
+refused with a message naming both versions (`… needs oxpanel-daemon >= X, but
+this run would leave the engine at Y. Update the engine first …`), and so is an
+engine version that the installed panel does not accept.
+
+**Going back (rollback).** Every kept version stays in the repository (the five
+newest of each channel):
+
+```sh
+sudo oxpanel-update --to 0.5.1-1      # a given version, newer or older
+```
+
+Going back works within one minor version (0.5.x to 0.5.y): records do not
+change format within it. Going back to an older minor version (0.6 to 0.5) is
+refused unless `--force-rollback`, because a newer engine may have converted its
+records in a way the older one cannot read; restore a backup instead. Versions
+before 0.5.1 have no `oxpanel-update`; from such a version, come back with the
+hosted installer: `curl -fsSL https://repo.oxpanel.io/install.sh | sudo bash -s -- --update`.
+
+**A server installed from a folder** (any version) is switched to the repository
+by running the hosted installer once with `--update`:
+
+```sh
+curl -fsSL https://repo.oxpanel.io/install.sh | sudo bash -s -- --update
+```
+
+It installs the newest engine from the repository (checked first), writes the
+repository file and runs every step with the new installer, keeping what the
+server has. From then on, `sudo oxpanel-update`. (Without `--update` a run of the
+hosted installer does the same, but installs the default components, such as
+MariaDB, that the server may have been installed without.)
+
+**Check by hand** what the server trusts and runs:
+
+```sh
+cat /etc/yum.repos.d/oxpanel.repo                              # address, channel, enabled=0, gpgcheck=1, repo_gpgcheck=1
+gpg --show-keys /etc/pki/rpm-gpg/RPM-GPG-KEY-oxpanel           # fingerprint 6966 D27B …
+rpm -q --qf '%{VERSION}-%{RELEASE} %{RSAHEADER:pgpsig}\n' oxpanel-daemon   # … Key ID 8ce14d07ce547c3e
+sudo dnf --enablerepo=oxpanel --showduplicates list oxpanel-daemon   # what the repository offers (dnf checks its signature)
+```
+
+### 12.2 Upgrading from a release folder
 
 **Upgrade:** put the new RPM beside `install.sh` and run `sudo ./install.sh --yes`
 (§3.0), or install the RPM by hand (`dnf upgrade ./oxpanel-daemon-*.rpm`). The
@@ -2445,10 +2613,33 @@ throwaway key): `INSTALL=upgrade OLD_REF=v0.4.0` (XFS), and with
 limit given to an account the old engine made); phase 12 also checks what the
 site fixes change and leave.
 
-**Uninstall the engine, keep the tenants:** `sudo ./install.sh --uninstall` (asks first;
+**0.5.0 to 0.5.1** changes how OxPanel is installed and updated, not what it
+does: the signed repository, the one-line install, `oxpanel-update` (§12.1), and
+the installer now comes with the package (`/usr/share/oxpanel/install.sh`, with
+`/usr/sbin/oxpanel-update`). Nothing changes on the host until you choose a way:
+
+- to keep updating from folders: copy the 0.5.1 folder and run its
+  `sudo ./install.sh --yes` with the options the server was installed with, as
+  before;
+- to move to the repository: `curl -fsSL https://repo.oxpanel.io/install.sh | sudo bash -s -- --update`
+  once (§12.1), then `sudo oxpanel-update` for every later version.
+
+A 0.5.0 server installed with 0.5.0's own `install.sh --repo-url` has a
+repository file in the old form (the package folder as `baseurl`, enabled for
+dnf); the 0.5.1 installer replaces it with the new form (`enabled=0`, the
+repository's root and channel recorded). 0.5.0's installer stops at its first
+line when it is read from a pipe (`curl … | bash`); 0.5.1's does not.
+
+The acceptance rig proves: the one-line install and `oxpanel-update` with a panel
+from a file (`INSTALL=repo`), and a 0.5.0 server from its folder, or from a
+repository by 0.5.0's own installer, switched to the repository and updated
+(`INSTALL=repo-upgrade OLD_REF=v0.5.0 OLD_FROM=bundle|repo`).
+
+**Uninstall the engine, keep the tenants:** `sudo ./install.sh --uninstall` (on a server
+from the repository: `sudo /usr/share/oxpanel/install.sh --uninstall`; asks first;
 `--yes` to skip the question). It removes the engine package (and the panel package, if
 installed) and what the installer itself added (the fail2ban jail file, the repository
-file), and **never** touches customers' accounts, homes, databases or backups. It prints
+file and its key in `/etc/pki/rpm-gpg`), and **never** touches customers' accounts, homes, databases or backups. It prints
 what it left, in short: tenant accounts and homes, `/var/lib/oxpanel` (so installing again
 finds every tenant, and the records of jobs in progress, which a reinstalled engine concludes
 or continues), MariaDB with its data and its hardening file (and the deleted databases in the

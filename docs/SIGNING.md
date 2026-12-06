@@ -159,8 +159,10 @@ sha256sum -c SHA256SUMS
 
 ### Publish
 
-Upload the whole directory. The panel package is proprietary: it must not be
-uploaded to the public engine repository or to any public release page.
+A bundle: copy the whole directory to the servers. The repository: `make repo`,
+`make sign-repo` and the publishing steps in `docs/RELEASING.md` §5. The panel
+package is proprietary: it must not be uploaded to the public engine repository
+or to any public release page (`make repo` refuses it).
 
 ## What the person installing sees
 
@@ -228,24 +230,56 @@ reason to install it, so there is no option for it.
 nothing extra: only the new packages are checked, against the key built into the
 new `install.sh`.
 
-### A dnf repository
+### The repository
 
-There is no hosted repository yet. When one exists, its address goes into
-`install.sh` (`OXPANEL_REPO_BASEURL`) or is given with `--repo-url`. The
-installer then installs its copy of the release key as
-`/etc/pki/rpm-gpg/RPM-GPG-KEY-oxpanel` (never downloading a key from the same
-place as the packages) and writes `/etc/yum.repos.d/oxpanel.repo` with
-`gpgcheck=1`, `repo_gpgcheck=1` and `gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-oxpanel`:
-dnf then checks the packages and the repository metadata against that key, and
-imports it into rpm's database the first time. The repository's packages are the
-signed ones from `make sign`, and its metadata must be signed with the same key
-after every `createrepo_c`:
+The OxPanel repository (`https://repo.oxpanel.io/`, built by `make repo`, see
+`docs/RELEASING.md` §5) is signed in two layers:
+
+- every package in it is a package signed by `make sign`;
+- its metadata is signed by `make sign-repo`: each channel's
+  `repodata/repomd.xml` gets a detached signature `repomd.xml.asc` (it names
+  the checksums of every other metadata file, which name the checksums of the
+  packages), and so do the hosted `install.sh` and `latest.json`.
 
 ```bash
-gpg --local-user "OxServers Packages" --armor --detach-sign repodata/repomd.xml
+make repo          # podman: the packages and metadata, in dist/repo/
+make sign-repo     # this machine: repomd.xml.asc, install.sh.asc, latest.json.asc
 ```
 
-(this creates `repodata/repomd.xml.asc`, which `repo_gpgcheck=1` requires).
+`make sign-repo` (`scripts/sign-repo.sh`) uses the same key checks as
+`make sign` (both in `scripts/sign-lib.sh`), refuses a tree with a package not
+signed by the key or a signature file made by another key, and checks each new
+signature against the public key alone. Like `make sign` it runs only on the
+key holder's machine, never in podman and never in CI.
+
+What a server does with it: `install.sh` (and `oxpanel-update`, which runs the
+installer that came with the engine package) reads the repository with a dnf
+configuration of its own whose only trusted key is the one built into the
+script (`repo_gpgcheck=1`), downloads the package it chose, checks that it is
+the package the metadata names, and checks its signature in an rpm database
+that holds only that key, before anything on the host changes. It then
+installs that very file. It also writes `/etc/pki/rpm-gpg/RPM-GPG-KEY-oxpanel`
+(from the script, never downloaded) and `/etc/yum.repos.d/oxpanel.repo` with
+`gpgcheck=1`, `repo_gpgcheck=1`, `gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-oxpanel`
+and `enabled=0` (dnf uses it only when asked: `dnf --enablerepo=oxpanel …`).
+
+To check the hosted installer by hand before running it:
+
+```bash
+curl -fsSLO https://repo.oxpanel.io/install.sh
+curl -fsSLO https://repo.oxpanel.io/install.sh.asc
+curl -fsSLO https://repo.oxpanel.io/RPM-GPG-KEY-oxpanel
+gpg --show-keys RPM-GPG-KEY-oxpanel                      # the fingerprint at the top of this file
+gpg --dearmor < RPM-GPG-KEY-oxpanel > oxpanel.gpg
+gpgv --keyring ./oxpanel.gpg install.sh.asc install.sh   # Good signature
+```
+
+**No mixing of keys.** `make sign` refuses a release folder whose packages or
+`SHA256SUMS.asc` already carry a signature by another key, and `make sign-repo`
+a repository tree that holds one: a test-signed folder can never be signed again
+with the release key and published by mistake (and the other way round). The
+acceptance rig builds and test-signs in `dist/acceptance-*` folders, never in
+`dist/release` or `dist/repo`.
 
 ## Testing with a throwaway key
 
@@ -265,7 +299,14 @@ variables, for tests only:
 
 Phase 09 of `INSTALL=installer make acceptance` proves the refusals on a real
 AlmaLinux 9 host before anything is installed, and phases 10, 12 and 17 that a
-signed release installs and upgrades without a warning.
+signed release installs and upgrades without a warning. For the repository,
+`scripts/test-sign-repo.sh` signs releases and repository states the same way
+(and makes the states that must be refused, with a second throwaway key);
+`install.sh` then also reads the test key from `OXPANEL_TEST_RELEASE_KEY_FILE`
+(a script read from a pipe has nothing beside it). Phases 08, 10 and 13 of
+`INSTALL=repo` prove the repository's refusals, the one-line install and
+`oxpanel-update`. `make test-repo-tools` proves the release and repository
+tools themselves, with throwaway keys.
 
 ## Renewing the key
 
@@ -282,9 +323,12 @@ checks this), and the file at `https://oxservers.com/keys/RPM-GPG-KEY-oxpanel`
 replaced. Newer rpm versions refuse signatures made after a key expired, so
 the installer of a release made after the old expiry date must carry the
 renewed key; servers that
-use the repository need the refreshed `/etc/pki/rpm-gpg/RPM-GPG-KEY-oxpanel`
-(any later `install.sh` run writes it) and `rpm -e gpg-pubkey-ce547c3e-6b106f5e`
-so that dnf imports it again.
+use the repository get the refreshed key with the next `oxpanel-update` (the
+installer that comes with the new package writes it to
+`/etc/pki/rpm-gpg/RPM-GPG-KEY-oxpanel`; the update itself is checked with the
+key already on the server, which must still be valid then); for dnf's own use
+(`dnf --enablerepo=oxpanel`), `rpm -e gpg-pubkey-ce547c3e-6b106f5e` makes it
+import the renewed key again.
 
 ## If the key is lost or stolen
 
@@ -296,9 +340,8 @@ so that dnf imports it again.
 - Stolen: publish the revocation certificate, then do the same as for a lost
   key. Treat every package signed after the theft as untrusted.
 
-## Not automated yet
+## Not automated
 
-- No hosted dnf repository exists, so the `--repo-url` path (`gpgcheck=1`,
-  `repo_gpgcheck=1` against the pinned key) has not been run against a real
-  repository; its metadata will have to be signed as shown above.
-- Publishing (uploading the bundle and the public key) is by hand.
+- Publishing (pushing `dist/repo/` to the GitHub Pages repository, uploading a
+  bundle, the public key) is by hand.
+- Signing is by hand, on the key holder's machine, on purpose.

@@ -12,6 +12,16 @@ An open-core web-hosting control panel for enterprise Linux, built in Rust.
 
 Target platform: **AlmaLinux 9** (RHEL 9 family), SELinux enforcing, systemd, Nginx.
 
+Install on a fresh server, and update later (from engine 0.5.1; the packages
+and the repository's index are signed by the key below, and checked before
+anything changes; [handbook §3.0](docs/HANDBOOK.md#30-the-installer-recommended)
+shows how to check the script first):
+
+```sh
+curl -fsSL https://repo.oxpanel.io/install.sh | sudo bash
+sudo oxpanel-update
+```
+
 ```sh
 make image        # one-time: AlmaLinux 9 build/test image (podman)
 make check        # fmt + clippy (pedantic, -D warnings) + tests + cargo-deny
