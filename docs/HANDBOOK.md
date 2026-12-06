@@ -60,6 +60,67 @@ not touch an account, unit or Nginx file it has no record for.
 | Disk quotas (optional) | Tenant homes on **XFS mounted with user quotas** (`uquota`, needs a reboot) or on **ext4 with user quotas switched on** (no reboot), and `xfsprogs` (ext4 also the package `quota`). The operator switches them on once (§9.1, or `install.sh --quota`); without them `host info` shows `disk_quota=false` and a disk limit is refused with the change to make. |
 | Databases (optional) | `mariadb-server` 10.4 or newer (AlmaLinux 9 ships 10.5) and, for PHP sites, `php-mysqlnd`. Not installed by the RPM: the installer does it (§3.0), or see §3.5. Without them the database RPCs refuse cleanly. |
 
+### 2.1 Before you install: the server's own DNS records
+
+The server needs a few names of its own, and they must **answer before the
+installer runs**: during the install the engine asks the certificate authority
+for the HTTPS certificates of these names, and the authority checks each name by
+connecting to it. A name that does not point to the server yet gets no
+certificate (the engine tries again by itself later; until then the browser
+warns about a self-signed certificate).
+
+Pick one name for the server, for example `host1.example.net` (the examples
+below use it; `203.0.113.10` stands for the server's public IPv4 address). Create
+the records where the zone of that name is hosted (your registrar or DNS
+provider), not on the server:
+
+| Type | Name | Value | Used for | Needed when |
+|---|---|---|---|---|
+| A | `host1.example.net` | `203.0.113.10` | the server's name; the panel (`https://host1.example.net:8443/`) and its certificate | always |
+| A | `mail.host1.example.net` | `203.0.113.10` | the name mail programs and other mail servers use (`--mail-hostname`) | with `--mail` |
+| A | `db.host1.example.net` | `203.0.113.10` | the database browser (`--db-browser-hostname`) | with `--db-browser` |
+| A | `ns1.host1.example.net`, `ns2.host1.example.net` | `203.0.113.10` | the name servers customers point their domains to (`--dns-nameservers`) | with `--dns` |
+| AAAA | each name above | the server's IPv6 address | the same, over IPv6 | only if the server has a working public IPv6 address |
+| PTR (reverse DNS) | `203.0.113.10` | `mail.host1.example.net` | other mail servers refuse or mark as spam mail from an address whose reverse name is missing or different | with `--mail` |
+
+Notes:
+
+- **The reverse record (PTR) is not set in your zone.** It belongs to the owner
+  of the address: set it in the control panel of the company the server is
+  rented from, or ask their support. It must be exactly the mail host name.
+- **Set the server's own name** to the first record before installing:
+  `sudo hostnamectl set-hostname host1.example.net` (`hostname -f` must print it).
+- **Name servers for `--dns`** also need *glue*: at the registrar of
+  `example.net`, register `ns1.host1.example.net` and `ns2.host1.example.net` as
+  name servers with the server's address (§9.2).
+- **Outgoing mail** needs outbound port 25 open. Many providers block it on new
+  servers; ask them. The installer warns when it is blocked.
+
+Check the records from any computer before you start (each must print the
+server's address, the last one the mail host name):
+
+```sh
+dig +short host1.example.net
+dig +short mail.host1.example.net
+dig +short db.host1.example.net
+dig +short -x 203.0.113.10
+```
+
+The matching installer options (§3.0):
+
+```sh
+--mail --mail-hostname mail.host1.example.net \
+--db-browser --db-browser-hostname db.host1.example.net \
+--public-ipv4 203.0.113.10
+```
+
+**Records of customers' domains are a different matter** and come after the
+install. With DNS hosting on this server (§9.2) the engine creates them by
+itself when a site or mailbox is added. With the domain's DNS hosted elsewhere,
+the customer creates them there: an A record for the site, and for mail the MX,
+SPF, DKIM and DMARC records the panel's Email page (or `oxpanel-ctl mail check
+<domain>`, §9.3) lists with their exact values.
+
 ## 3. Installation
 
 ### 3.0 The installer (recommended)
