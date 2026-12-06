@@ -79,6 +79,8 @@ dbc() { python3 /root/acc/db-browser-client.py "$@"; }
 if [ "$OLD_DBB" = 1 ]; then
   echo "-- the old engine's database browser"
   [ -f old-rpms/install.sh ] || fail "no old installer in old-rpms/ (scripts/build-old-rpm.sh copies it)"
+  check "the engine asks no real certificate authority (test host)" acme_offline
+  eventually "the old engine is running again" 30 1 daemon_active
   grep -q " $DBN\$" /etc/hosts || echo "127.0.0.1 $DBN" >> /etc/hosts
   # The old installer alone in a folder: beside the old (unsigned) RPM it
   # would check that package, and the run's test key is not for it (0.5.x
@@ -89,11 +91,15 @@ if [ "$OLD_DBB" = 1 ]; then
      && env -u OXPANEL_TEST_RELEASE_KEY_FPR bash old-inst/install.sh --only db-browser --db-browser --db-browser-hostname "$DBN" --enable-epel --yes > old-dbb.log 2>&1; then
     ok "the old installer set up MariaDB and the database browser"
   else tail -n 30 old-mariadb.log old-dbb.log 2>/dev/null; fail "old install.sh --only db-browser failed"; fi
+  ls /var/lib/oxpanel-acme/account/ 2>/dev/null | sort > acme-accounts.before
   check "a local authority for the engine (Pebble)" pebble_up 90
   timeout 300 oxpanel-ctl cert auto run >/dev/null 2>&1 || true
   eventually "the old engine's browser has its certificate and is available" 90 2 bash -c 'oxpanel-ctl db-browser status | grep -q "^db_browser=true available=true host_name=db.upg.test certificate_ready=true "'
   curl -sk https://localhost:15000/roots/0 > /root/acc/dbb-upg-ca.pem; export DBB_CAFILE=/root/acc/dbb-upg-ca.pem
   pebble_down >/dev/null 2>&1
+  # The ACME account made with this throwaway authority goes with it (phase
+  # 20 expects only the account its own authority makes).
+  comm -13 acme-accounts.before <(ls /var/lib/oxpanel-acme/account/ | sort) | while read -r f; do rm -f "/var/lib/oxpanel-acme/account/$f"; done
   eventually "it answers over HTTPS" 40 0.5 bash -c "curl -sf -o /dev/null --cacert $DBB_CAFILE $DBB_BASE/oxpanel-signon.php"
   check "an account with a database (old engine)" bash -c 'oxpanel-ctl tenant create upgb >/dev/null && oxpanel-ctl db create upgb_shop --tenant upgb >/dev/null'
   out="$(oxpanel-ctl db-browser open --tenant upgb)"

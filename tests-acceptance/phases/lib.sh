@@ -98,3 +98,15 @@ pebble_down() {
   systemctl stop oxpanel-acc-pebble >/dev/null 2>&1 || true
   systemctl restart oxpanel-daemon
 }
+# acme_offline: the engine's ACME client points at nothing unless a test
+# authority is up (pebble_up's daemon.env lines override a unit's
+# Environment=). Product and repository runs have it from phase 10; the
+# phases that switch on a host name resolved by /etc/hosts (the database
+# browser) call it first, so that no run asks a real authority.
+acme_offline() {
+  local d=/etc/systemd/system/oxpanel-daemon.service.d
+  grep -qs '^Environment=OXPANEL_ACME_DIRECTORY_URL=' "$d"/*.conf && return 0
+  mkdir -p "$d"
+  printf '[Service]\nEnvironment=OXPANEL_ACME_DIRECTORY_URL=https://127.0.0.1:9/directory\n' > "$d/49-acceptance-acme-offline.conf"
+  systemctl daemon-reload && systemctl restart oxpanel-daemon
+}

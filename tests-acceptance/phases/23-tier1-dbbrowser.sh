@@ -23,6 +23,8 @@ oxpanel-ctl() { ctl_settled "$@"; }
 export -f oxpanel-ctl ctl_settled nginx_reloads nginx_workers
 
 grep -q " $DBN\$" /etc/hosts || echo "127.0.0.1 $DBN" >> /etc/hosts
+check "the engine asks no real certificate authority (test host)" acme_offline
+eventually "the engine is running again" 30 1 bash -c 'systemctl -q is-active oxpanel-daemon && oxpanel-ctl host info >/dev/null'
 check "the browser is off before it is asked for" bash -c 'oxpanel-ctl db-browser status | grep -q "^db_browser=false " && ! rpm -q phpMyAdmin >/dev/null'
 if ! systemctl -q is-active mariadb; then
   check "MariaDB with the installer (--only mariadb)" bash -c "bash $INST --only mariadb --yes > $W/install-mariadb.log 2>&1"
