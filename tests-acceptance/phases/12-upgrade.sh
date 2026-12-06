@@ -68,6 +68,40 @@ if [ "$(findmnt -no FSTYPE -T /home)" = ext4 ]; then
   check "the old engine reports no disk quotas on the ext4 root" bash -c 'oxpanel-ctl host info | grep -q " disk_quota=false "'
   check "an account made by the old engine, kept for phase 14 (upgq)" oxpanel-ctl tenant create upgq --memory 256M
 fi
+# ---- the database browser of the old engine (0.4.0 and later): switched on
+# with the old installer, its certificate from a local Pebble. Engines 0.4.0
+# to 0.5.1 refused phpMyAdmin's js/messages.php, so its pages loaded without
+# their JavaScript; the upgrade must bring the corrected Nginx server by
+# itself (the daemon re-renders it when it starts) and reload Nginx.
+OLD_DBB=0; case "$OLDV" in 0.4.*|0.5.*) OLD_DBB=1;; esac
+DBN=db.upg.test; DBB_BASE="https://$DBN"; DBB_CONF=/etc/nginx/conf.d/oxpanel-db-browser.conf
+dbc() { python3 /root/acc/db-browser-client.py "$@"; }
+if [ "$OLD_DBB" = 1 ]; then
+  echo "-- the old engine's database browser"
+  [ -f old-rpms/install.sh ] || fail "no old installer in old-rpms/ (scripts/build-old-rpm.sh copies it)"
+  grep -q " $DBN\$" /etc/hosts || echo "127.0.0.1 $DBN" >> /etc/hosts
+  if bash old-rpms/install.sh --only mariadb --yes > old-mariadb.log 2>&1 \
+     && bash old-rpms/install.sh --only db-browser --db-browser --db-browser-hostname "$DBN" --enable-epel --yes > old-dbb.log 2>&1; then
+    ok "the old installer set up MariaDB and the database browser"
+  else tail -30 old-mariadb.log old-dbb.log; fail "old install.sh --only db-browser failed"; fi
+  check "a local authority for the engine (Pebble)" pebble_up 90
+  timeout 300 oxpanel-ctl cert auto run >/dev/null 2>&1 || true
+  eventually "the old engine's browser has its certificate and is available" 90 2 bash -c 'oxpanel-ctl db-browser status | grep -q "^db_browser=true available=true host_name=db.upg.test certificate_ready=true "'
+  curl -sk https://localhost:15000/roots/0 > /root/acc/dbb-upg-ca.pem; export DBB_CAFILE=/root/acc/dbb-upg-ca.pem
+  pebble_down >/dev/null 2>&1
+  eventually "it answers over HTTPS" 40 0.5 bash -c "curl -sf -o /dev/null --cacert $DBB_CAFILE $DBB_BASE/oxpanel-signon.php"
+  check "an account with a database (old engine)" bash -c 'oxpanel-ctl tenant create upgb >/dev/null && oxpanel-ctl db create upgb_shop --tenant upgb >/dev/null'
+  out="$(oxpanel-ctl db-browser open --tenant upgb)"
+  check "the old engine signs it on to phpMyAdmin" dbc signon "$(sed -n 's/^url=//p' <<<"$out")" "$(sed -n 's/^token=//p' <<<"$out")" /root/acc/dbb-upg-old.jar
+  dbc assets "$DBB_BASE" /root/acc/dbb-upg-old.jar > dbb-assets.before 2>&1
+  info "the old engine's page: $(tail -1 dbb-assets.before); js/messages.php: $(grep ' /js/messages.php$' dbb-assets.before || echo 'not named')"
+  case "$OLDV" in
+    0.4.*|0.5.0-*|0.5.1-*)
+      check "the old engine refuses js/messages.php (the fault 0.5.2 corrects)" bash -c 'grep -q "^FAILED 404 .* /js/messages.php$" dbb-assets.before && grep -qF "location ~ ^/(index|url)\.php$ {" "$0"' "$DBB_CONF";;
+  esac
+  cp -p "$DBB_CONF" dbb-nginx.before
+fi
+
 UID_BEFORE=$(oxpanel-ctl tenant get $T | sed -n 's/.* uid=\([0-9]*\).*/\1/p' | head -1)
 info "tenant $T uid=$UID_BEFORE"
 oxpanel-ctl vhost list --tenant $T > vhosts.before
@@ -176,7 +210,28 @@ check "the upgrade created the email accounts" bash -c 'getent passwd oxpanel-ma
 [ "$OLD_MAIL" = 1 ] || check "the upgrade installed no mail package (email stays off until install.sh --mail)" diff <(mail_pkgs) mail-pkgs.before
 check "the upgrade opened nothing in the firewall" diff <(fw_mail) fw.before
 # Tier 1 (engine 0.4.0): the database browser is never installed by an upgrade.
-check "the upgrade did not install or switch on the database browser" bash -c '! rpm -q phpMyAdmin >/dev/null && ! grep -q "^OXPANEL_DB_BROWSER" /etc/oxpanel/daemon.env && ! systemctl -q is-active oxpanel-db-browser && oxpanel-ctl db-browser status | grep -q "^db_browser=false "'
+if [ "$OLD_DBB" = 0 ]; then
+  check "the upgrade did not install or switch on the database browser" bash -c '! rpm -q phpMyAdmin >/dev/null && ! grep -q "^OXPANEL_DB_BROWSER" /etc/oxpanel/daemon.env && ! systemctl -q is-active oxpanel-db-browser && oxpanel-ctl db-browser status | grep -q "^db_browser=false "'
+else
+  echo "-- the database browser after the upgrade: the corrected server, by itself"
+  check "the browser is still on, with its name and certificate" bash -c 'oxpanel-ctl db-browser status | grep -q "^db_browser=true available=true host_name=db.upg.test certificate_ready=true "'
+  check "the daemon re-rendered its Nginx server: js/messages.php goes to PHP" grep -qF 'location ~ ^/(index|url|js/messages)\.php$ {' "$DBB_CONF"
+  diff dbb-nginx.before "$DBB_CONF" | sed 's/^/    /'
+  check "Nginx was reloaded with it: js/messages.php answers 200, JavaScript, defining Messages" bash -c 'curl -s -D "$0.hdr" -o "$0" --cacert "$DBB_CAFILE" "$1/js/messages.php?l=en" && grep -qi "^HTTP/[0-9.]* 200" "$0.hdr" && grep -qi "^content-type: text/javascript" "$0.hdr" && grep -q "^var Messages = {" "$0"' /root/acc/dbb-upg-messages.js "$DBB_BASE"
+  out="$(oxpanel-ctl db-browser open --tenant upgb)"
+  check "a new session signs on" dbc signon "$(sed -n 's/^url=//p' <<<"$out")" "$(sed -n 's/^token=//p' <<<"$out")" /root/acc/dbb-upg-new.jar
+  dbc assets "$DBB_BASE" /root/acc/dbb-upg-new.jar > dbb-assets.after 2>&1; info "after the upgrade: $(tail -1 dbb-assets.after)"
+  check "every script and stylesheet of the signed-in page loads; js/messages.php defines Messages" bash -c 'grep -q "^files=[1-9][0-9]* failed=0$" "$0" && grep -q "^ok 200 text/javascript.* /js/messages.php$" "$0" || { cat "$0"; exit 1; }' dbb-assets.after
+  check "the navigation tree lists the account's database" test "$(dbc navigation "$DBB_BASE" /root/acc/dbb-upg-new.jar | tr '\n' ' ')" = "upgb_shop "
+  for p in /setup/index.php /show_config_errors.php /libraries/constants.php /vendor/autoload.php /x.php /js/x.php; do
+    c="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$DBB_CAFILE" "$DBB_BASE$p")"
+    check "$p is still refused ($c)" bash -c 'case "$0" in 400|403|404) exit 0;; *) exit 1;; esac' "$c"
+  done
+  check "phpMyAdmin is still installed" rpm -q phpMyAdmin
+  oxpanel-ctl db-browser close --tenant upgb >/dev/null 2>&1
+  timeout 300 oxpanel-ctl tenant delete upgb --cascade --confirm upgb --wait >/dev/null 2>&1
+  check "its account is gone" bash -c '! id upgb 2>/dev/null'
+fi
 [ "$OLD_MAIL" = 1 ] || check "no mail port listens (25, 465, 587, 993, 995)" bash -c '! ss -Hltn | grep -E ":(25|465|587|993|995) "'
 [ "$OLD_MAIL" = 1 ] || check "no mail jail for login banning" test ! -e /etc/fail2ban/jail.d/50-oxpanel-mail.local
 check "PHP sends through OxPanel's sendmail, which hands non-account mail to Postfix unchanged" bash -c 'php -i 2>/dev/null | grep -q "^sendmail_path => /usr/sbin/oxpanel-daemon sendmail -t -i"'

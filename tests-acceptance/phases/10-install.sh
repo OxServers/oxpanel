@@ -197,7 +197,7 @@ case "$INSTALL" in
     check "enable the Node.js 22 module stream" dnf -y -q module enable nodejs:22
     check "dnf install of the old RPM" dnf -y -q install "./$OLD"
     check "enable and start services" systemctl enable --now nginx oxpanel-daemon
-    check "the old engine is what is installed (0.2.x, 0.3.0-0.3.2 with email, 0.4.x or 0.5.0)" bash -c "rpm -q --qf '%{VERSION}' oxpanel-daemon | grep -Eq '^0\.(2\.|3\.[0-2]$|4\.|5\.0$)'"
+    check "the old engine is what is installed (0.2.x, 0.3.0-0.3.2 with email, 0.4.x, 0.5.0 or 0.5.1)" bash -c "rpm -q --qf '%{VERSION}' oxpanel-daemon | grep -Eq '^0\.(2\.|3\.[0-2]$|4\.|5\.[01]$)'"
     info "old version: $(oxpanel-daemon --version)"
     ;;
   git)

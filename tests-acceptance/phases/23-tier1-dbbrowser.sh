@@ -78,6 +78,21 @@ check "its temporary account holds exactly dba's databases" bash -c 'g="$(rootsq
 check "the token never reaches a log" bash -c '! journalctl -b --no-pager | grep -qF "$0" && ! grep -rqF "$0" /var/log/nginx' "$TOKEN"
 check "signing on opens phpMyAdmin (the token in a POST)" dbc signon "$URL" "$TOKEN" "$W/a.jar"
 check "phpMyAdmin shows only dba's databases" test "$(dbc databases "$BASE" "$W/a.jar" | tr '\n' ' ')" = "dba_blog dba_shop "
+# As a browser loads the page: phpMyAdmin is unusable without its JavaScript,
+# and all of it needs js/messages.php (engine 0.4.0 to 0.5.1 refused that one).
+dbc assets "$BASE" "$W/a.jar" > "$W/assets.txt" 2>&1; info "assets: $(tail -1 "$W/assets.txt")"
+check "every script and stylesheet of the signed-in page loads with its type" bash -c 'grep -q "^files=[1-9][0-9]* failed=0$" "$0" || { cat "$0"; exit 1; }' "$W/assets.txt"
+check "js/messages.php answers 200, JavaScript, defining Messages" grep -q '^ok 200 text/javascript.* /js/messages.php$' "$W/assets.txt"
+check "the navigation tree (as phpMyAdmin's JavaScript asks for it) lists only dba's databases" test "$(dbc navigation "$BASE" "$W/a.jar" | tr '\n' ' ')" = "dba_blog dba_shop "
+check "the access log shows js/messages.php served (200)" bash -c 'grep -h "GET /js/messages.php" /var/log/nginx/*access*log 2>/dev/null | grep -q "\" 200 "'
+# Without a session it gives only phpMyAdmin's fixed texts: no account, no cookie.
+curl -s -D "$W/msg-anon.hdr" -o "$W/msg-anon.js" --cacert "$DBB_CAFILE" "$BASE/js/messages.php?l=en"
+check "js/messages.php without a session: the fixed texts only, no cookie, no database name" bash -c 'grep -q "^var Messages = {" "$0" && ! grep -qi "^set-cookie" "$1" && ! grep -q "dba_\|dbb_\|oxpanel_dbb" "$0"' "$W/msg-anon.js" "$W/msg-anon.hdr"
+# The other PHP files of the package stay refused.
+for p in /setup/index.php /libraries/classes/Config.php /libraries/constants.php /vendor/autoload.php /show_config_errors.php /x.php /js/x.php /js/messages.php/x.php /themes/x.php /templates/x.php /js/../setup/index.php; do
+  c="$(curl -s -o /dev/null -w '%{http_code}' --path-as-is --cacert "$DBB_CAFILE" -b "$W/a.jar" "$BASE$p")"
+  check "$p is refused, even signed in ($c)" bash -c 'case "$0" in 400|403|404) exit 0;; *) exit 1;; esac' "$c"
+done
 check "dba runs a query on its own table" bash -c 'python3 "$0" sql "$1" "$2/a.jar" dba_shop "SELECT item FROM orders" | grep -q alpha-order' "$DBC" "$BASE" "$W"
 check "and changes its own data" bash -c 'python3 "$0" sql "$1" "$2/a.jar" dba_shop "INSERT INTO orders VALUES (2, '"'"'beta-order'"'"')" && test "$(rootsql "SELECT item FROM dba_shop.orders WHERE id=2")" = beta-order' "$DBC" "$BASE" "$W"
 check "the token cannot be replayed" bash -c '! python3 "$0" signon "$1" "$2" "$3/replay.jar"' "$DBC" "$URL" "$TOKEN" "$W"

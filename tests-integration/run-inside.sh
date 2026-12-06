@@ -3079,7 +3079,7 @@ elif [ -f /usr/share/phpMyAdmin/index.php ] && [ -x /usr/sbin/php-fpm ] && [ -x 
   check "available" grep -q '^db_browser=true available=true host_name=db.oxit.example certificate_ready=true ' <(oxpanel-ctl db-browser status)
   hdrs="$(curl -s -D - -o /dev/null --cacert "$CRT" "$BASE/index.php")"
   check "HTTPS: HSTS, no framing, nosniff, no referrer" bash -c 'grep -qi "^strict-transport-security: max-age=31536000" <<<"$0" && grep -qi "^x-frame-options: DENY" <<<"$0" && grep -qi "^x-content-type-options: nosniff" <<<"$0" && grep -qi "^referrer-policy: no-referrer" <<<"$0" && ! grep -qi "^x-powered-by" <<<"$0"' "$hdrs"
-  for p in /setup/ /setup/index.php /show_config_errors.php /libraries/config.default.php /vendor/autoload.php /templates/ /doc/ /.git/ /js/vendor/../../setup/index.php; do
+  for p in /setup/ /setup/index.php /show_config_errors.php /libraries/config.default.php /libraries/constants.php /vendor/autoload.php /templates/ /doc/ /.git/ /js/vendor/../../setup/index.php /x.php /js/x.php /js/index.php /js/messages.php/x.php /themes/x.php; do
     c="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$CRT" --path-as-is "$BASE$p")"
     check "$p is not served ($c)" bash -c 'case "$0" in 403|404|400) exit 0;; *) exit 1;; esac' "$c"
   done
@@ -3104,6 +3104,10 @@ elif [ -f /usr/share/phpMyAdmin/index.php ] && [ -x /usr/sbin/php-fpm ] && [ -x 
   check "the token cannot be used again" bash -c '! python3 "$0" signon "$1" "$2" "$3/replay.jar" && curl -s --cacert "$4" --data-urlencode "token=$2" "$1" | grep -q "already used or has expired"' "$DBC" "$URL" "$TOKEN" "$DBD" "$CRT"
   check "a token in the URL is not accepted (POST only)" bash -c 'curl -s --cacert "$0" "$1?token=$2" | grep -q "session has ended"' "$CRT" "$URL" "$TOKEN"
   check "phpMyAdmin shows exactly the account's databases" test "$(dbc databases "$BASE" "$DBD/a.jar" | tr '\n' ' ')" = "dbba_one dbba_two "
+  # What the browser loads with the page: phpMyAdmin is unusable without its
+  # JavaScript, and all of it needs js/messages.php (the engine 0.5.2 fix).
+  check "every script and stylesheet of the signed-in page loads; js/messages.php defines Messages" dbc assets "$BASE" "$DBD/a.jar"
+  check "the navigation tree (as phpMyAdmin's JavaScript asks for it) lists exactly the account's databases" test "$(dbc navigation "$BASE" "$DBD/a.jar" | tr '\n' ' ')" = "dbba_one dbba_two "
   check "a query on its own table works" bash -c 'python3 "$0" sql "$1" "$2/a.jar" dbba_one "SELECT body FROM notes" | grep -q alpha-note' "$DBC" "$BASE" "$DBD"
   check_not "another account's database is refused" bash -c 'python3 "$0" sql "$1" "$2/a.jar" dbba_one "SELECT s FROM dbbb_one.secret" | grep -q bravo-secret' "$DBC" "$BASE" "$DBD"
   check_not "mysql.user is refused" bash -c 'python3 "$0" sql "$1" "$2/a.jar" dbba_one "SELECT User FROM mysql.user" | grep -q root' "$DBC" "$BASE" "$DBD"
