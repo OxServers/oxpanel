@@ -189,7 +189,9 @@ tail -8 opt-ext4q.log
 check "install.sh --quota on it finished, no reboot" bash -c '[ "$1" = 0 ] && grep -q "reboot_required=no" opt-ext4q.log' _ "$rc"
 check "the fstab line gained only usrquota, and no quota file was made" bash -c 'grep -Eq "^/var/eq.img /mnt/eq ext4 loop,usrquota " /etc/fstab && test ! -e /mnt/eq/aquota.user'
 check "user quotas are on" bash -c 'quotaon -p -u /mnt/eq | grep -q " is on$"'
-check "a fresh mount switches them on by itself (what the boot does)" bash -c 'umount /mnt/eq && mount /mnt/eq && quotaon -p -u /mnt/eq | grep -q " is on$" || { quotaon -p -u /mnt/eq; dmesg | tail -3; exit 1; }'
+# Between the two, wait for udev and systemd: mounted again at once, systemd may still be handling the old
+# loop device going away and unmount the new mount with it (seen: "mounted" then "unmounting" within 6 ms).
+check "a fresh mount switches them on by itself (what the boot does)" bash -c 'umount /mnt/eq && udevadm settle && sleep 2 && mount /mnt/eq && udevadm settle && sleep 1 && quotaon -p -u /mnt/eq | grep -q " is on$" || { findmnt /mnt/eq; quotaon -p -u /mnt/eq; dmesg | tail -3; exit 1; }'
 check "a second run changes nothing" bash -c "$INST --quota --home-base /mnt/eq --only quota 2>&1 | grep -q '^RESULT: ok changes=0 '"
 umount /mnt/eq
 cp -p /root/acc/fstab.before-ext4 /etc/fstab; systemctl daemon-reload
