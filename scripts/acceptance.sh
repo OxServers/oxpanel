@@ -35,6 +35,9 @@ export PHASES="${PHASES:-$DEFAULT_PHASES}" SOAK_N="${SOAK_N:-20}" I_UNDERSTAND="
 export GIT_URL="${GIT_URL:-}" GIT_REF="${GIT_REF:-}" VM_CPUS="${VM_CPUS:-}" VM_MEM="${VM_MEM:-}"
 export PHASE_TIMEOUT="${PHASE_TIMEOUT:-900}" INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-2400}" TARGET_PORT="${TARGET_PORT:-22}"
 say() { echo "[acceptance] $*" >&2; }
+# The rig builds and test-signs its release in a folder of its own: dist/release
+# may hold a release signed with the real key, which a test run must not touch.
+REL="$ROOT/dist/acceptance-release"; export OXPANEL_RELEASE_DIR="$REL"
 die() { say "ERROR: $*"; exit 2; }
 
 if [ -z "$TARGET" ] && [ "$ACCEL" = kvm ]; then
@@ -64,9 +67,9 @@ case "$INSTALL" in
       mkdir -p "$ROOT/dist/old-panel"; cp -f "$OLD_PANEL_RPM" "$ROOT/dist/old-panel/"
       say "old panel: $(basename "$OLD_PANEL_RPM"); new panel in the release: $(basename "$PANEL_RPM")"
     fi
-    (cd "$ROOT" && ./scripts/dev.sh ./scripts/build-rpm.sh >/dev/null && PANEL_RPM="${PANEL_RPM:-}" ./scripts/make-dist.sh >/dev/null)
+    (cd "$ROOT" && ./scripts/dev.sh ./scripts/build-rpm.sh >/dev/null && PANEL_RPM="${PANEL_RPM:-}" OXPANEL_RELEASE_DIR="$REL" ./scripts/make-dist.sh >/dev/null)
     if [ "$INSTALL" = upgrade ]; then say "building the old RPM (${OLD_REF:-v0.2.0})"; (cd "$ROOT" && ./scripts/build-old-rpm.sh "${OLD_REF:-v0.2.0}" >/dev/null); fi
-    say "release: $(cd "$ROOT/dist/release" && ls | tr '\n' ' ')";;
+    say "release: $(cd "$REL" && ls | tr '\n' ' ')";;
   product)
     # The whole product: the engine release plus the (proprietary) panel RPM,
     # built in the panel's own repository and named here; nothing of it is kept
@@ -74,8 +77,8 @@ case "$INSTALL" in
     [ -n "${PANEL_RPM:-}" ] && [ -f "$PANEL_RPM" ] || die "INSTALL=product needs PANEL_RPM=/path/to/oxpanel-panel-<version>.rpm (make rpm in the panel's repository)"
     podman image exists "$DEV" || { say "building dev image $DEV"; podman build -t "$DEV" -f "$ROOT/tests-integration/Containerfile" "$ROOT/tests-integration" >/dev/null; }
     say "building the release with the panel (make dist PANEL_RPM=...) from the working tree"
-    (cd "$ROOT" && ./scripts/dev.sh ./scripts/build-rpm.sh >/dev/null && PANEL_RPM="$PANEL_RPM" ./scripts/make-dist.sh >/dev/null)
-    say "release: $(cd "$ROOT/dist/release" && ls | tr '\n' ' ')";;
+    (cd "$ROOT" && ./scripts/dev.sh ./scripts/build-rpm.sh >/dev/null && PANEL_RPM="$PANEL_RPM" OXPANEL_RELEASE_DIR="$REL" ./scripts/make-dist.sh >/dev/null)
+    say "release: $(cd "$REL" && ls | tr '\n' ' ')";;
   git)
     if [ -z "$GIT_REF" ]; then
       branch="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"

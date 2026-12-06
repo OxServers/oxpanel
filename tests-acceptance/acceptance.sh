@@ -276,9 +276,9 @@ if [ "$INSTALL" = rpm ]; then
   vm_scp "$RPM_DIR"/oxpanel-daemon-*.rpm /root/acc/rpms/
 fi
 if [ "$INSTALL" = installer ] || [ "$INSTALL" = upgrade ] || [ "$INSTALL" = product ]; then
-  [ -f "$WORK/dist/release/install.sh" ] || die "no dist/release (run make dist)"
+  [ -f "$WORK/dist/acceptance-release/install.sh" ] || die "no dist/acceptance-release (scripts/acceptance.sh builds it)"
   vm_ssh 'mkdir -p /root/acc/release'
-  vm_scp "$WORK"/dist/release/. /root/acc/release/
+  vm_scp "$WORK"/dist/acceptance-release/. /root/acc/release/
 fi
 if { [ "$INSTALL" = installer ] || [ "$INSTALL" = upgrade ]; } && [ -d "$WORK/dist/signing-cases" ]; then
   vm_ssh 'mkdir -p /root/acc/signing-cases'

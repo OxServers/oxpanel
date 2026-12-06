@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# TEST ONLY. Sign dist/release/ with a throwaway key, for the acceptance rig
+# TEST ONLY. Sign the rig's release folder (dist/acceptance-release/, never
+# dist/release/) with a throwaway key, for the acceptance rig
 # (INSTALL=installer|upgrade|product), and prepare the packages phase 09 uses to
 # prove the installer's refusals. Never used for a real release: that is
 # `make sign` with the release key (docs/SIGNING.md).
@@ -13,13 +14,15 @@
 #                  OXPANEL_TEST_RELEASE_KEY_FPR set to its fingerprint;
 #   another key    signs a copy of the engine RPM (a package install.sh must refuse).
 #
+# OXPANEL_RELEASE_DIR names the folder (default dist/acceptance-release).
+#
 # Output: dist/signing-cases/{unsigned,other}/oxpanel-daemon-*.rpm,
 # dist/signing-cases/unsigned-release/ (the bundle before signing),
 # dist/signing-cases/other-key.asc, dist/signing-cases/test-key.fpr; the last
 # line on stdout is the test key's fingerprint.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-REL="$ROOT/dist/release"
+REL="${OXPANEL_RELEASE_DIR:-$ROOT/dist/acceptance-release}"
 CASES="$ROOT/dist/signing-cases"
 for c in gpg rpmsign; do
   command -v "$c" >/dev/null || { echo "test-sign-dist: $c is missing on this machine (sudo dnf install gnupg2 rpm-sign); the acceptance rig signs its release with a throwaway key" >&2; exit 1; }
@@ -53,7 +56,7 @@ cp "$ENGINE" "$CASES/other/"
 rpmsign --define "_gpg_name $OTHER" --define "_gpg_path $GNUPGHOME" --addsign "$CASES"/other/*.rpm >/dev/null
 gpg --batch --armor --export "$OTHER" >"$CASES/other-key.asc"
 
-OXPANEL_SIGN_KEY="$FPR" OXPANEL_TEST_RELEASE_KEY_FPR="$FPR" OXPANEL_TEST_RELEASE_KEY="$T/test-key.asc" \
+OXPANEL_RELEASE_DIR="$REL" OXPANEL_SIGN_KEY="$FPR" OXPANEL_TEST_RELEASE_KEY_FPR="$FPR" OXPANEL_TEST_RELEASE_KEY="$T/test-key.asc" \
   "$ROOT/scripts/sign-dist.sh" >&2
 printf '%s\n' "$FPR" >"$CASES/test-key.fpr"
 printf '%s\n' "$FPR"

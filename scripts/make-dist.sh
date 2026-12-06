@@ -4,6 +4,10 @@
 # is tagged, signed or uploaded: `make sign` (scripts/sign-dist.sh) signs the
 # bundle afterwards, on the key holder's machine. Run by `make dist` after
 # `make rpm` (host side; needs only coreutils).
+#
+# OXPANEL_RELEASE_DIR: another folder than dist/release (the acceptance rig
+# builds its own in dist/acceptance-release, so a test run never replaces a
+# release that was signed with the real key).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -22,7 +26,8 @@ diff -q <(sed -n '/^-----BEGIN PGP PUBLIC KEY BLOCK-----$/,/^-----END PGP PUBLIC
 RPM="$(find dist/rpms -maxdepth 1 -name "oxpanel-daemon-$VER-*.rpm" ! -name '*debuginfo*' ! -name '*debugsource*' ! -name '*.src.rpm' | sort -V | tail -1)"
 [ -n "$RPM" ] || { echo "no oxpanel-daemon-$VER RPM in dist/rpms (run make rpm)" >&2; exit 1; }
 
-REL=dist/release
+REL="${OXPANEL_RELEASE_DIR:-dist/release}"
+case "$REL" in ""|/|.|..) echo "OXPANEL_RELEASE_DIR=$REL is not a release folder" >&2; exit 1;; esac
 rm -rf "$REL"; mkdir -p "$REL"
 cp "$RPM" "$REL/"
 # The panel is a separate, proprietary product: it is never built from or kept

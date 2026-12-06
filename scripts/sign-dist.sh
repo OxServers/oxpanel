@@ -15,6 +15,8 @@
 #   5. writes SHA256SUMS again (signing changes the packages) and signs it:
 #      SHA256SUMS.asc, checked the same way;
 #   6. prints the fingerprint it signed with.
+# A bundle that already carries a signature by another key is refused (no
+# mixing of keys in one release). The key checks are in scripts/sign-lib.sh.
 # The passphrase is asked for by gpg-agent (pinentry); it is never an argument.
 #
 # Test only (the acceptance rig signs its bundles with a throwaway key):
@@ -26,62 +28,20 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REL="${OXPANEL_RELEASE_DIR:-$ROOT/dist/release}"
-say() { printf '[sign] %s\n' "$*"; }
-die() { printf '[sign] ERROR: %s\n' "$*" >&2; exit 1; }
-fmt_fpr() { printf '%s' "$1" | sed -E 's/(.{4})/\1 /g; s/ $//; s/^(.{24}) /\1  /'; }
-norm_fpr() { printf '%s' "$1" | tr -d ' ' | tr '[:lower:]' '[:upper:]'; }
+SIGN_TAG=sign
+# shellcheck source=scripts/sign-lib.sh
+. "$ROOT/scripts/sign-lib.sh"
 
-for c in gpg rpm rpmsign sha256sum; do
-  command -v "$c" >/dev/null || die "$c is missing: sudo dnf install gnupg2 rpm-sign"
-done
 [ -d "$REL" ] || die "no release bundle in $REL (run make dist first)"
 shopt -s nullglob
 RPMS=("$REL"/oxpanel-*.rpm)
 shopt -u nullglob
 [ "${#RPMS[@]}" -gt 0 ] || die "no oxpanel-*.rpm in $REL (run make dist first)"
 
-PINNED="$(sed -n 's/^RELEASE_KEY_FPR="\([0-9A-F]\{40\}\)"$/\1/p' "$ROOT/install.sh")"
-[ "${#PINNED}" -eq 40 ] || die "install.sh has no RELEASE_KEY_FPR=\"<40 hex digits>\" line"
-EXPECT="$PINNED"
-PUB="$ROOT/packaging/RPM-GPG-KEY-oxpanel"
-if [ -n "${OXPANEL_TEST_RELEASE_KEY_FPR:-}${OXPANEL_TEST_RELEASE_KEY:-}" ]; then
-  if [ -z "${OXPANEL_TEST_RELEASE_KEY_FPR:-}" ] || [ -z "${OXPANEL_TEST_RELEASE_KEY:-}" ]; then
-    die "OXPANEL_TEST_RELEASE_KEY_FPR and OXPANEL_TEST_RELEASE_KEY go together"
-  fi
-  EXPECT="$(norm_fpr "$OXPANEL_TEST_RELEASE_KEY_FPR")"
-  PUB="$OXPANEL_TEST_RELEASE_KEY"
-  say "**************************************************************************"
-  say "TEST SIGNING: the key pinned in install.sh is replaced by $(fmt_fpr "$EXPECT")."
-  say "This bundle is NOT signed by the OxPanel release key. Never publish it."
-  say "**************************************************************************"
-fi
-[ -r "$PUB" ] || die "cannot read the public key $PUB"
-
-KEY="${OXPANEL_SIGN_KEY:-}"
-if [ -z "$KEY" ]; then KEY="$(rpm --eval '%{?_gpg_name}')"; fi
-[ -n "$KEY" ] || die "no signing key named: put '%_gpg_name OxServers Packages' in ~/.rpmmacros, or set OXPANEL_SIGN_KEY"
-GPGHOME="${GNUPGHOME:-$HOME/.gnupg}"
-
-TMP="$(mktemp -d)"
-cleanup() {
-  GNUPGHOME="$TMP/check" gpgconf --kill all >/dev/null 2>&1 || true
-  rm -rf "$TMP"
-}
-trap cleanup EXIT
-
-# The secret key the name selects: exactly one, with the expected fingerprint.
-mapfile -t FPRS < <(gpg --batch --with-colons --list-secret-keys -- "$KEY" 2>/dev/null \
-  | awk -F: '$1=="sec"{s=1;next} s&&$1=="fpr"{print $10; s=0}')
-[ "${#FPRS[@]}" -gt 0 ] || die "no secret key '$KEY' in $GPGHOME"
-[ "${#FPRS[@]}" -eq 1 ] || die "'$KEY' names ${#FPRS[@]} secret keys in $GPGHOME; name it by its fingerprint (OXPANEL_SIGN_KEY)"
-FPR="${FPRS[0]}"
-[ "$FPR" = "$EXPECT" ] || die "the key '$KEY' has the fingerprint $(fmt_fpr "$FPR"), not $(fmt_fpr "$EXPECT") pinned in install.sh. Refusing to sign with it."
-
-# The public key that goes into the bundle: one key, the same fingerprint.
-mkdir -m 0700 "$TMP/check"
-PUBFPRS="$(GNUPGHOME="$TMP/check" gpg --batch --with-colons --import-options show-only --import "$PUB" 2>/dev/null \
-  | awk -F: '$1=="pub"{s=1;n++;next} s&&$1=="fpr"{print $10; s=0} END{if(n!=1)print "COUNT"n}')"
-[ "$PUBFPRS" = "$EXPECT" ] || die "$PUB is not exactly the public key $(fmt_fpr "$EXPECT") (found: $(printf '%s' "$PUBFPRS" | tr '\n' ' '))"
+sign_setup
+# A bundle that already carries signatures by another key (a test-signed one,
+# or one signed with an old key) is refused rather than signed a second time.
+refuse_foreign "${RPMS[@]}" "$REL/SHA256SUMS.asc"
 install -m 0644 "$PUB" "$REL/RPM-GPG-KEY-oxpanel"
 
 say "signing ${#RPMS[@]} package(s) with $(fmt_fpr "$FPR") ($KEY)"
@@ -104,12 +64,7 @@ rm -f "$REL/SHA256SUMS" "$REL/SHA256SUMS.asc"
 (cd "$REL" && sha256sum -- * | sort -k2 >"$TMP/SHA256SUMS")
 mv "$TMP/SHA256SUMS" "$REL/SHA256SUMS"
 (cd "$REL" && sha256sum -c --quiet SHA256SUMS) || die "SHA256SUMS does not check"
-gpg --local-user "$FPR!" --armor --detach-sign --output "$REL/SHA256SUMS.asc" "$REL/SHA256SUMS" \
-  || die "gpg could not sign SHA256SUMS"
-GNUPGHOME="$TMP/check" gpg --batch --quiet --import "$REL/RPM-GPG-KEY-oxpanel" 2>/dev/null
-SIGNER="$(GNUPGHOME="$TMP/check" gpg --batch --status-fd 1 --verify "$REL/SHA256SUMS.asc" "$REL/SHA256SUMS" 2>/dev/null \
-  | awk '$2=="VALIDSIG"{print $NF}')" || true
-[ "$SIGNER" = "$EXPECT" ] || die "SHA256SUMS.asc does not verify against $REL/RPM-GPG-KEY-oxpanel"
+sign_detached "$REL/SHA256SUMS"
 say "  checked: SHA256SUMS.asc, good signature"
 
 say "release in $REL signed with:"
