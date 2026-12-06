@@ -1,7 +1,7 @@
 Name:           oxpanel-daemon
-Version:        0.5.1
+Version:        0.5.2
 # A test build may set another release number (the acceptance rig builds
-# 0.5.1-2 to have something to update to): rpmbuild --define "oxpanel_release 2".
+# 0.5.2-2 to have something to update to): rpmbuild --define "oxpanel_release 2".
 Release:        %{?oxpanel_release}%{!?oxpanel_release:1}%{?dist}
 Summary:        OxPanel engine: tenants, Nginx sites, apps and databases over a local gRPC API
 License:        Apache-2.0
@@ -192,6 +192,13 @@ if [ "$1" -eq 0 ] && /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/semodu
 %{_datadir}/oxpanel/fail2ban/filter.d/oxpanel-webmail.conf
 
 %changelog
+* Mon Dec 07 2026 OxPanel contributors - 0.5.2-1
+- Database browser: Nginx now hands phpMyAdmin's js/messages.php to PHP
+  (with index.php and url.php; every other PHP file of the package stays
+  refused). Every phpMyAdmin page loads it before its other scripts; from
+  0.4.0 to 0.5.1 it answered 404, so no JavaScript ran and the list of
+  databases stayed empty. The engine rewrites the browser's Nginx file when
+  it starts and reloads Nginx, so an update corrects a server by itself.
 * Sun Dec 06 2026 OxPanel contributors - 0.5.1-1
 - Install and update from the signed OxPanel repository (static files:
   <root>/<channel>/el9/<arch>/, metadata signed by the release key):

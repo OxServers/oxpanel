@@ -142,9 +142,9 @@ case "$INSTALL" in
     [ "$rc" = 0 ] || fail "the one-line install exited $rc"
     ok "the one-line install from the repository ran clean ($(( $(date +%s) - start ))s)"
     check "it ran unattended, read from a pipe" grep -q 'read from a pipe: unattended' install-1.log
-    check "it checked the engine from the repository against the (test) key before installing" grep -q 'signature ok: oxpanel-daemon-0.5.1-1.el9.x86_64.rpm (key .*from the repository)' install-1.log
-    check "the newest stable version is installed (0.5.1-1; 0.5.1-2 is only in testing)" test "$(engine_v)" = 0.5.1-1.el9
-    check "the rest of the run was done by the installer of the package" bash -c 'grep -q "continuing with the installer of the new package" install-1.log && grep -q "^OxPanel installer .*from oxpanel-daemon-0.5.1-1.el9" install-1.log'
+    check "it checked the engine from the repository against the (test) key before installing" grep -q 'signature ok: oxpanel-daemon-0.5.2-1.el9.x86_64.rpm (key .*from the repository)' install-1.log
+    check "the newest stable version is installed (0.5.2-1; 0.5.2-2 is only in testing)" test "$(engine_v)" = 0.5.2-1.el9
+    check "the rest of the run was done by the installer of the package" bash -c 'grep -q "continuing with the installer of the new package" install-1.log && grep -q "^OxPanel installer .*from oxpanel-daemon-0.5.2-1.el9" install-1.log'
     check "every stage ran" bash -c 'for s in preflight nodejs engine selinux nginx mariadb php panel daemon panelweb firewall verify; do grep -q "^\[$s\]" install-1.log || { echo "stage $s missing"; exit 1; }; done'
     check "RESULT ok, no warning" grep -q '^RESULT: ok changes=[1-9][0-9]* warnings=0 ' install-1.log
     check "the repository file: not enabled for dnf, metadata and packages checked against the local key" bash -c "f=/etc/yum.repos.d/oxpanel.repo; grep -qx enabled=0 \$f && grep -qx gpgcheck=1 \$f && grep -qx repo_gpgcheck=1 \$f && grep -qx 'gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-oxpanel' \$f && grep -qxF 'baseurl=$REPO_URL/stable/el9/\$basearch/' \$f && grep -qx '# oxpanel-root=$REPO_URL' \$f && grep -qx '# oxpanel-channel=stable' \$f"
