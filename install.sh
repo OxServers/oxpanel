@@ -561,7 +561,9 @@ find_engine_rpm() {
 verify_checksum() { # <file>: against SHA256SUMS beside it, when there is one (and SHA256SUMS.asc first)
   local f="$1" dir base
   dir="$(cd "$(dirname "$f")" && pwd)"; base="$(basename "$f")"
-  [ -r "$dir/SHA256SUMS" ] || { warn "no SHA256SUMS beside $base; its integrity is not checked"; return 0; }
+  # A package copied by itself (a panel RPM, say) has no list beside it: its
+  # signature, checked next, covers its integrity.
+  [ -r "$dir/SHA256SUMS" ] || { note "no SHA256SUMS beside $base: its signature is what proves it intact"; return 0; }
   verify_sums_signature "$dir"
   if ! grep -qF -- " $base" "$dir/SHA256SUMS"; then warn "$base is not listed in $dir/SHA256SUMS"; return 0; fi
   (cd "$dir" && grep -F -- " $base" SHA256SUMS | sha256sum -c --quiet -) || die "checksum mismatch for $base: do not install it"

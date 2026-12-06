@@ -13,6 +13,14 @@ TOP=/work/target/rpmbuild
 rm -rf "$TOP"; mkdir -p "$TOP"/{SOURCES,SPECS,BUILD,BUILDROOT,RPMS,SRPMS}
 tar -C "$WORK" --exclude=./target --exclude=./.git --exclude=./dist \
     --transform "s,^\./,oxpanel-$VER/," -czf "$TOP/SOURCES/oxpanel-daemon-$VER.tar.gz" .
+# A test build with another release number carries an installer that differs
+# by one comment line, so that an update to it hands over to "the new
+# package's installer" as a real new version would.
+if [ -n "${OXPANEL_RPM_RELEASE:-}" ]; then
+  X="$(mktemp -d)"; tar -C "$X" -xzf "$TOP/SOURCES/oxpanel-daemon-$VER.tar.gz"
+  printf '\n# test build: release %s (scripts/build-rpm.sh OXPANEL_RPM_RELEASE)\n' "$OXPANEL_RPM_RELEASE" >>"$X/oxpanel-$VER/install.sh"
+  tar -C "$X" -czf "$TOP/SOURCES/oxpanel-daemon-$VER.tar.gz" "oxpanel-$VER"; rm -rf "$X"
+fi
 cp "$WORK/packaging/oxpanel-daemon.spec" "$TOP/SPECS/"
 RELDEF=()
 if [ -n "${OXPANEL_RPM_RELEASE:-}" ]; then RELDEF=(--define "oxpanel_release $OXPANEL_RPM_RELEASE"); fi
