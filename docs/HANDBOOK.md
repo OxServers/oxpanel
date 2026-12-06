@@ -1,6 +1,6 @@
 # OxPanel engine handbook
 
-Installation, configuration and operation of `oxpanel-daemon` v0.5.1 on
+Installation, configuration and operation of `oxpanel-daemon` v0.5.2 on
 AlmaLinux 9. Every command in this handbook has been run as written; where a
 step is only verifiable on a real host (SELinux, `PrivateNetwork`) that is said.
 
@@ -203,7 +203,7 @@ release key `RPM-GPG-KEY-oxpanel`, a `SHA256SUMS` file and its signature
 `SHA256SUMS.asc`. Copy it to the server and run the installer in it:
 
 ```sh
-cd oxpanel-0.5.1-release                 # the directory with install.sh and the RPM
+cd oxpanel-0.5.2-release                 # the directory with install.sh and the RPM
 sha256sum -c SHA256SUMS                  # catches a damaged copy (the installer checks the signatures)
 sudo ./install.sh                        # interactive: asks the few questions it has
 sudo ./install.sh --yes                  # unattended, with the safe defaults
@@ -2128,6 +2128,27 @@ sudo oxpanel-ctl db-browser sessions --tenant alice  # session=… claimed=true 
 sudo oxpanel-ctl db-browser close --tenant alice     # closed=1
 ```
 
+**What the web server runs.** Nginx hands only three of phpMyAdmin's files to
+PHP: `index.php` (every page), `url.php` (phpMyAdmin's safe redirect for outside
+links) and `js/messages.php` (the texts phpMyAdmin's JavaScript shows, such as
+"Do you really want to…"). Its pictures, stylesheets and other JavaScript are
+plain files. Every other PHP file of the package (`setup/`, `libraries/`,
+`vendor/`, `show_config_errors.php` and so on) answers 403 or 404, signed in or
+not. `js/messages.php` needs no session and gives the same fixed texts to anyone
+who asks: no account, database or setting of the server is in it, and it opens no
+connection to MariaDB.
+
+**Fixed in engine 0.5.2: phpMyAdmin opened, but nothing in it worked.** Engines
+0.4.0 to 0.5.1 did not hand `js/messages.php` to PHP (it answered 404). Every page
+of phpMyAdmin loads it first, and without it none of phpMyAdmin's JavaScript runs:
+the page showed, but the list of databases on the left stayed empty and clicking
+around did nothing useful. You can see it in the Nginx access log as
+`GET /js/messages.php?… 404`. Updating the engine to 0.5.2 corrects it by itself
+(§12): the engine writes the corrected
+`/etc/nginx/conf.d/oxpanel-db-browser.conf` when it starts and reloads Nginx.
+Customers only need to open the database browser again from the panel (or reload
+the page).
+
 **Reconcile** reports `DB_BROWSER_CONFIG_DRIFT` (one of its files changed or
 missing, the service down, its files left while it is off),
 `DB_BROWSER_SESSION_DRIFT` and `ORPHAN_DB_BROWSER_ACCOUNT` (a temporary account
@@ -2370,7 +2391,7 @@ workstation; you only need `/dev/kvm` to be readable — and drives it over SSH.
 | `INSTALL=rpm` | | Builds the RPM from your working tree and `dnf install`s it in the VM. Fast path for uncommitted changes and for the packaging. |
 | `INSTALL=installer` | | Builds the release (`make dist`), signs it with a throwaway key made for the run (`scripts/test-sign-dist.sh`, on the workstation: needs `gnupg2` and `rpm-sign`; the phases set `OXPANEL_TEST_RELEASE_KEY_FPR` so that `install.sh` trusts that key, and say so; `upgrade` and `product` do the same), copies its release (built in `dist/acceptance-release`, never `dist/release`, which may hold a release signed with the real key) into the VM, installs firewalld (a host that has a firewall) and runs `install.sh --yes --quota --no-reboot --fail2ban --enable-epel`; asserts the second run changes nothing; phase 15 reboots and runs the installer again. Default phases add 09 (signatures), 16 (fail2ban) and 95 (uninstall). |
 | `INSTALL=upgrade` | | Installs the 0.1.0 RPM (built from `OLD_REF`, default `d38bae2`, by `make rpm-old`) by hand, creates tenants and sites, then upgrades with the release's `install.sh` (phase 12). Default phases `10 12 20 30`. |
-| `INSTALL=repo` | | The signed repository. Builds the release (0.5.1-1), the same version as release 2 (0.5.1-2, what an update brings) and the previous release (`OLD_REF`, default `v0.5.0`), and arranges them into repository states signed with a throwaway key (`scripts/test-sign-repo.sh`: `make sign`, `make repo`, `make sign-repo` with the test override). The VM serves them to itself over HTTPS (`https://repo.oxacc.test:9443`, a local authority it trusts, static files only and no directory listings, like GitHub Pages); nothing leaves the VM. Phase 08: on the fresh host the one-line install is refused, changing nothing, for changed metadata, metadata signed by another key, a package changed after signing, an unsigned package, a package signed by another key and an unreachable repository; the careful install (`gpgv`) is checked. Phase 10: the one-line install, with the panel from a file (`OLD_PANEL_RPM`). Phase 13: `oxpanel-update` (refused while the metadata is changed; a panel needing a newer engine refused; then the engine and the newer panel from `PANEL_RPM`, in that order), a plain `dnf upgrade` leaving OxPanel alone, rollback to 0.5.1-1 and 0.5.0 and back, uninstall. Default phases `08 10 13`. |
+| `INSTALL=repo` | | The signed repository. Builds the release (0.5.2-1), the same version as release 2 (0.5.2-2, what an update brings) and the previous release (`OLD_REF`, default `v0.5.0`), and arranges them into repository states signed with a throwaway key (`scripts/test-sign-repo.sh`: `make sign`, `make repo`, `make sign-repo` with the test override). The VM serves them to itself over HTTPS (`https://repo.oxacc.test:9443`, a local authority it trusts, static files only and no directory listings, like GitHub Pages); nothing leaves the VM. Phase 08: on the fresh host the one-line install is refused, changing nothing, for changed metadata, metadata signed by another key, a package changed after signing, an unsigned package, a package signed by another key and an unreachable repository; the careful install (`gpgv`) is checked. Phase 10: the one-line install, with the panel from a file (`OLD_PANEL_RPM`). Phase 13: `oxpanel-update` (refused while the metadata is changed; a panel needing a newer engine refused; then the engine and the newer panel from `PANEL_RPM`, in that order), a plain `dnf upgrade` leaving OxPanel alone, rollback to 0.5.2-1 and 0.5.0 and back, uninstall. Default phases `08 10 13`. |
 | `INSTALL=repo-upgrade` | | A server of the previous release (`OLD_REF=v0.5.0`) installed from its signed folder (`OLD_FROM=bundle`, the default) or by its own `install.sh --repo-url` from a repository (`OLD_FROM=repo`), switched to the repository by the hosted installer (`--update`) and updated with `oxpanel-update`; sites answer and reconcile is clean throughout. Default phases `10 13 30`. |
 | `INSTALL=product` | | The whole product: needs `PANEL_RPM=/path/oxpanel-panel-X.rpm` (built in the panel's repository). Builds the release with the panel in it (`make dist PANEL_RPM=…`) and runs `install.sh --yes --fail2ban --enable-epel --mail --mail-hostname mail.oxacc.test --no-mail-antivirus` on a host with firewalld (email on from the start), keeping the first administrator's one-time password it prints; asserts a second run changes nothing and creates no second administrator. The test host never reaches out: a unit drop-in sets `OXPANEL_MAIL_PORT25_CHECK=off` and points `OXPANEL_ACME_DIRECTORY_URL` at nothing before the engine first starts, and while phase 25 drives email a firewall rule refuses connections to port 25 of any other host. Default phases `10 25 20 30 60 95`. With `KEEP=1` the panel is also reachable from the workstation at `https://127.0.0.1:8443/` and the VM's port 443 at `127.0.0.1:8444` (a browser, or the panel's Playwright suites with `make ui-e2e-host`). |
 | `ROOTFS=ext4` | `xfs` | Before anything is installed, phase 05 makes the VM's root an ext4 file system holding `/home` (the cloud image's XFS root copied, labels and all, to a second disk, which becomes the root at a reboot): the commonest VPS layout. Default phases `05 10 14 20 30 60 95` (`INSTALL=installer`), `05 10 12 14 20 30 60` (`INSTALL=upgrade`). |
@@ -2695,6 +2716,23 @@ The acceptance rig proves: the one-line install and `oxpanel-update` with a pane
 from a file (`INSTALL=repo`), and a 0.5.0 server from its folder, or from a
 repository by 0.5.0's own installer, switched to the repository and updated
 (`INSTALL=repo-upgrade OLD_REF=v0.5.0 OLD_FROM=bundle|repo`).
+
+**0.5.1 to 0.5.2** corrects one fault: in the database browser (§9.6),
+phpMyAdmin opened but its JavaScript did not run, so the list of databases stayed
+empty and its pages did not work. Nothing else changes. Update as usual
+(`sudo oxpanel-update`, or `sudo ./install.sh --yes` in the 0.5.2 folder); there
+is nothing to do by hand. When the new engine starts it rewrites the browser's
+Nginx file and reloads Nginx; to check afterwards:
+
+```sh
+grep -c 'js/messages' /etc/nginx/conf.d/oxpanel-db-browser.conf    # 1
+curl -s -o /dev/null -w '%{http_code}\n' https://db.example.net/js/messages.php   # 200
+```
+
+A server without the database browser is not affected. The acceptance rig proves
+the update from 0.5.1 with the browser switched on (`INSTALL=upgrade OLD_REF=v0.5.1`:
+the old file refuses `js/messages.php`; after the update the page loads all its
+scripts and the list of databases shows the account's databases).
 
 **Uninstall the engine, keep the tenants:** `sudo ./install.sh --uninstall` (on a server
 from the repository: `sudo /usr/share/oxpanel/install.sh --uninstall`; asks first;
