@@ -23,8 +23,11 @@ pub const SIGNON_SESSION: &str = "OxDbBrowserSignon";
 pub const PACKAGE_NOTE: &str = "# OxPanel: phpMyAdmin is served by OxPanel's database browser under its own host name (its own PHP-FPM), never in the default server.\n";
 /// The schemas no account sees in the browser.
 pub const HIDDEN_SCHEMAS: &str = "^(information_schema|performance_schema|mysql|sys)$";
-/// The only scripts of phpMyAdmin Nginx hands to PHP.
-const SCRIPTS: &str = "index|url";
+/// The only scripts of phpMyAdmin Nginx hands to PHP: its pages
+/// (`index.php`), its redirector for outside links (`url.php`) and the texts
+/// of its JavaScript (`js/messages.php`, loaded by every page before any of
+/// its scripts; no session, no database connection, the same for anyone).
+const SCRIPTS: &str = "index|url|js/messages";
 /// Directories of the package that are never served.
 const DENIED_DIRS: &str =
     "setup|libraries|templates|vendor|sql|locale|doc|examples|po|scripts|bin|src|test|tmp|cache|config";
@@ -381,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn the_https_server_hands_only_three_scripts_to_php() {
+    fn the_https_server_hands_only_four_scripts_to_php() {
         let ch = PathBuf::from("/var/lib/oxpanel-acme/challenges");
         let (crt, key) = (
             PathBuf::from("/etc/pki/oxpanel-host/db-browser.crt"),
@@ -399,7 +402,7 @@ mod tests {
             "location = /oxpanel-signon.php {\n        limit_except GET POST {\n            deny all;\n        }"
         ));
         assert!(text.contains("fastcgi_param SCRIPT_FILENAME /etc/oxpanel-db-browser/signon.php;"));
-        assert!(text.contains("location ~ ^/(index|url)\\.php$ {"));
+        assert!(text.contains("location ~ ^/(index|url|js/messages)\\.php$ {"));
         assert!(text.contains("location ~ \\.php$ {\n        return 404;"));
         assert!(text.contains("location ~ ^/(setup|libraries|"));
         assert_eq!(
@@ -409,9 +412,39 @@ mod tests {
         );
         // The deny rules come before the scripts: regex locations match in order.
         let deny = text.find("location ~ ^/(setup").unwrap();
-        let scripts = text.find("location ~ ^/(index|url)").unwrap();
+        let scripts = text.find("location ~ ^/(index|url|js/messages)").unwrap();
         let rest = text.find("location ~ \\.php$").unwrap();
         assert!(deny < scripts && scripts < rest);
+    }
+
+    #[test]
+    fn exactly_the_needed_scripts_match_the_php_location() {
+        // The regex of the location, as Nginx applies it to the path.
+        let admitted = |path: &str| {
+            path.strip_prefix('/')
+                .and_then(|p| p.strip_suffix(".php"))
+                .is_some_and(|name| SCRIPTS.split('|').any(|s| s == name))
+        };
+        for ok in ["/index.php", "/url.php", "/js/messages.php"] {
+            assert!(admitted(ok), "{ok}");
+        }
+        for refused in [
+            "/show_config_errors.php",
+            "/setup/index.php",
+            "/libraries/constants.php",
+            "/vendor/autoload.php",
+            "/js/index.php",
+            "/js/messages.php/x.php",
+            "/messages.php",
+            "/x.php",
+        ] {
+            assert!(!admitted(refused), "{refused}");
+        }
+        // Only letters, digits and `/` in the alternatives: nothing a regex
+        // would read as a pattern.
+        assert!(SCRIPTS
+            .split('|')
+            .all(|s| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '/')));
     }
 
     #[test]
