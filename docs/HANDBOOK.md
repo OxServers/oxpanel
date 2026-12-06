@@ -129,6 +129,35 @@ On a fresh AlmaLinux 9 host (x86_64, SELinux enforcing recommended) one command
 does everything §3.1 to §3.5 and §9.1 describe by hand. There are two ways to get
 OxPanel onto the server; both end in the same installed host.
 
+**Who runs it: root.** The installer changes the whole server, so it must run as
+root. The commands in this section are written with `sudo`:
+
+- Signed in as `root` (the usual case on a new VPS), they work exactly as
+  written; `sudo` then changes nothing. If `sudo` is not installed, leave the
+  word out: `curl -fsSL https://repo.oxpanel.io/install.sh | bash`.
+- Signed in as a normal user, that user must be allowed to use `sudo`. On
+  AlmaLinux that means being a member of the group `wheel`
+  (as root: `usermod -aG wheel alice`; then that user signs in again). `sudo` asks for
+  the user's own password.
+- Started without root, the installer stops at once and changes nothing, not
+  even its log file. It prints:
+
+  ```
+  ERROR: run as root (sudo ./install.sh)
+  ```
+
+**Run it inside `tmux`.** The installer runs in your SSH session. If the
+connection drops, the session ends and takes the installer with it: it stops in
+the middle of the step it was doing (for example while `dnf` installs packages)
+and does not finish. Running the same command again is safe: the installer
+checks every step and does what is still missing (if `dnf` was the one
+interrupted, `sudo dnf check` shows whether it left anything half done). To avoid the
+interruption in the first place, start a `tmux` session first (`sudo dnf install
+tmux`, then `tmux`), and run the installer in it. If the connection drops,
+the installer keeps running; sign in again and type `tmux attach` to see it.
+(`screen` works the same way, if you already have it; on AlmaLinux 9 it comes
+from EPEL.)
+
 #### From the OxPanel repository (the usual way, engine 0.5.1 and later)
 
 The OxPanel repository at `https://repo.oxpanel.io/` holds the signed engine
