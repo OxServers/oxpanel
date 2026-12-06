@@ -23,8 +23,8 @@
 #   states/v2        stable: old + 0.5.1-1; testing: 0.5.1-2
 #   states/v3        v2 with 0.5.1-2 added to stable too
 #   states/bad-meta-otherkey   v2, its repomd.xml signed by the other key
-#   states/bad-unsigned        v1 plus an unsigned 0.5.1-1, metadata signed by the test key
-#   states/bad-otherkey-rpm    v1 plus 0.5.1-1 signed by the other key, metadata signed by the test key
+#   states/bad-unsigned        v2 with 0.5.1-1 replaced by its unsigned build, re-indexed, metadata signed by the test key
+#   states/bad-otherkey-rpm    v2 with 0.5.1-1 signed by the other key instead, re-indexed, metadata signed by the test key
 #   old-release/     the old release as a signed bundle (INSTALL=repo-upgrade installs it first)
 #   panels/          the panel packages signed (panel-old, panel-new), and a test
 #                    "panel" 99.0.0 that needs oxpanel-daemon >= 99 (must be refused)
@@ -100,16 +100,16 @@ test_sign env OXPANEL_REPO_DIR="$OUT/states/v3" ./scripts/sign-repo.sh >&2
 # What must be refused.
 cp -a "$OUT/states/v2" "$OUT/states/bad-meta-otherkey"
 for f in "$OUT"/states/bad-meta-otherkey/*/el9/*/repodata/repomd.xml; do gpg_sign "$OTHER" "$f"; done
-add_and_index() { # <tree> <rpm> <name>: put a package into stable under that name and index it, without make repo's checks
+add_and_index() { # <tree> <rpm> <name>: put a package into stable under that name (replacing one) and index it, without make repo's checks
   cp "$2" "$1/stable/el9/x86_64/$3"
   DEV createrepo_c --quiet --update "$1/stable/el9/x86_64" >&2
   gpg_sign "$FPR" "$1/stable/el9/x86_64/repodata/repomd.xml"
 }
-cp -a "$OUT/states/v1" "$OUT/states/bad-unsigned"
+cp -a "$OUT/states/v2" "$OUT/states/bad-unsigned"
 add_and_index "$OUT/states/bad-unsigned" "$T/engine-unsigned.rpm" "$(basename "$ENGINE")"
 cp "$T/engine-unsigned.rpm" "$T/engine-other.rpm"
 rpmsign --define "_gpg_name $OTHER" --define "_gpg_path $GNUPGHOME" --addsign "$T/engine-other.rpm" >/dev/null
-cp -a "$OUT/states/v1" "$OUT/states/bad-otherkey-rpm"
+cp -a "$OUT/states/v2" "$OUT/states/bad-otherkey-rpm"
 add_and_index "$OUT/states/bad-otherkey-rpm" "$T/engine-other.rpm" "$(basename "$ENGINE")"
 
 # Panels, from files: signed like a bundle's panel (make sign signs every oxpanel-*.rpm).
