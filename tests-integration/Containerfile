@@ -104,3 +104,9 @@ RUN dnf -y install epel-release \
     && dnf -y install --setopt=install_weak_deps=False phpMyAdmin \
     && dnf -y remove epel-release \
     && dnf clean all && rm -rf /var/cache/dnf
+
+# The dnf repository tooling (make repo): createrepo_c writes the repository's
+# metadata; gnupg2 reads the release key's fingerprint. Nothing is signed in
+# here (make sign-repo runs on the key holder's machine, like make sign).
+RUN dnf -y install --setopt=install_weak_deps=False createrepo_c gnupg2 \
+    && dnf clean all && rm -rf /var/cache/dnf

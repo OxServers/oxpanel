@@ -2,7 +2,7 @@
 # so no host toolchain is required beyond podman.
 DEV := ./scripts/dev.sh
 
-.PHONY: help image rig-image build release test clippy fmt fmt-check deny check integration rpm rpmlint rpm-old dist sign shellcheck acceptance acceptance-destroy clean bench coverage traceability
+.PHONY: help image rig-image build release test clippy fmt fmt-check deny check integration rpm rpmlint rpm-old dist sign repo sign-repo test-repo-tools shellcheck acceptance acceptance-destroy clean bench coverage traceability
 
 help:
 	@echo "make image        build the AlmaLinux 9 dev/test image"
@@ -24,6 +24,10 @@ help:
 	@echo "                  PANEL_RPM=path adds the (proprietary) panel RPM to the bundle; install.sh then installs it"
 	@echo "make sign         sign dist/release/ with the release key (key holder's machine; runs on the host, not in podman;"
 	@echo "                  needs gnupg2 and rpm-sign; key: %_gpg_name in ~/.rpmmacros or OXPANEL_SIGN_KEY; docs/SIGNING.md)"
+	@echo "make repo         add the signed dist/release to the dnf repository tree dist/repo/ (podman, createrepo_c;"
+	@echo "                  CHANNEL=stable|testing, REPO_KEEP=5 versions kept, REPO_PANEL=skip to leave a panel RPM out)"
+	@echo "make sign-repo    sign dist/repo/'s metadata, install.sh and latest.json with the release key (host, like make sign)"
+	@echo "make test-repo-tools  the release and repository tools with throwaway keys (host: gnupg2, rpm-sign; podman)"
 	@echo "make rpm-old      build the RPM of an older commit for the upgrade test (OLD_REF=v0.2.0)"
 	@echo "make acceptance   real AlmaLinux 9 VM (KVM, SELinux enforcing): install RPM, run all phases"
 	@echo "                  INSTALL=git|rpm|installer|upgrade|product (installer = dist/release + install.sh; upgrade = old RPM,"
@@ -32,7 +36,7 @@ help:
 	@echo "make acceptance-destroy  stop a kept VM"
 
 image:
-	podman build -t localhost/oxpanel-dev:alma9 -f tests-integration/Containerfile tests-integration
+	podman build -t $${OXPANEL_DEV_IMAGE:-localhost/oxpanel-dev:alma9} -f tests-integration/Containerfile tests-integration
 
 build:
 	$(DEV) cargo build --all-targets
@@ -58,7 +62,7 @@ deny:
 check: fmt-check clippy test deny traceability shellcheck
 
 shellcheck:
-	$(DEV) sh -c 'command -v shellcheck >/dev/null || { echo "shellcheck is missing from the dev image: run make image" >&2; exit 1; }; shellcheck -x install.sh scripts/make-dist.sh scripts/sign-dist.sh scripts/test-sign-dist.sh scripts/build-old-rpm.sh'
+	$(DEV) sh -c 'command -v shellcheck >/dev/null || { echo "shellcheck is missing from the dev image: run make image" >&2; exit 1; }; shellcheck -x install.sh scripts/make-dist.sh scripts/sign-lib.sh scripts/sign-dist.sh scripts/test-sign-dist.sh scripts/build-old-rpm.sh scripts/make-repo.sh scripts/sign-repo.sh scripts/test-repo-tools.sh scripts/build-fake-rpm.sh'
 
 traceability:
 	./scripts/traceability.sh
@@ -94,6 +98,17 @@ dist: rpm
 # Host side on purpose: the private key never enters a container (docs/SIGNING.md).
 sign:
 	./scripts/sign-dist.sh
+
+# The repository tree for static hosting (docs/RELEASING.md). make repo runs in
+# podman; make sign-repo on the host, for the same reason as make sign.
+repo:
+	$(DEV) env CHANNEL="$(CHANNEL)" REPO_KEEP="$(REPO_KEEP)" REPO_PANEL="$(REPO_PANEL)" OXPANEL_RELEASE_DIR="$(OXPANEL_RELEASE_DIR)" OXPANEL_REPO_DIR="$(OXPANEL_REPO_DIR)" OXPANEL_REPO_DOMAIN="$(OXPANEL_REPO_DOMAIN)" ./scripts/make-repo.sh
+
+sign-repo:
+	./scripts/sign-repo.sh
+
+test-repo-tools:
+	./scripts/test-repo-tools.sh
 
 acceptance:
 	./scripts/acceptance.sh

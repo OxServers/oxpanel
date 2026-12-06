@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared by scripts/sign-dist.sh (make sign) and scripts/sign-repo.sh
 # (make sign-repo); sourced, never run. Host side only: the private key never
 # enters a container. The caller sets SIGN_TAG (the prefix of its messages) and
