@@ -80,10 +80,15 @@ if [ "$OLD_DBB" = 1 ]; then
   echo "-- the old engine's database browser"
   [ -f old-rpms/install.sh ] || fail "no old installer in old-rpms/ (scripts/build-old-rpm.sh copies it)"
   grep -q " $DBN\$" /etc/hosts || echo "127.0.0.1 $DBN" >> /etc/hosts
-  if bash old-rpms/install.sh --only mariadb --yes > old-mariadb.log 2>&1 \
-     && bash old-rpms/install.sh --only db-browser --db-browser --db-browser-hostname "$DBN" --enable-epel --yes > old-dbb.log 2>&1; then
+  # The old installer alone in a folder: beside the old (unsigned) RPM it
+  # would check that package, and the run's test key is not for it (0.5.x
+  # installers know OXPANEL_TEST_RELEASE_KEY_FPR). These stages install
+  # nothing of OxPanel's.
+  rm -rf old-inst; mkdir old-inst; cp old-rpms/install.sh old-inst/
+  if env -u OXPANEL_TEST_RELEASE_KEY_FPR bash old-inst/install.sh --only mariadb --yes > old-mariadb.log 2>&1 \
+     && env -u OXPANEL_TEST_RELEASE_KEY_FPR bash old-inst/install.sh --only db-browser --db-browser --db-browser-hostname "$DBN" --enable-epel --yes > old-dbb.log 2>&1; then
     ok "the old installer set up MariaDB and the database browser"
-  else tail -30 old-mariadb.log old-dbb.log; fail "old install.sh --only db-browser failed"; fi
+  else tail -n 30 old-mariadb.log old-dbb.log 2>/dev/null; fail "old install.sh --only db-browser failed"; fi
   check "a local authority for the engine (Pebble)" pebble_up 90
   timeout 300 oxpanel-ctl cert auto run >/dev/null 2>&1 || true
   eventually "the old engine's browser has its certificate and is available" 90 2 bash -c 'oxpanel-ctl db-browser status | grep -q "^db_browser=true available=true host_name=db.upg.test certificate_ready=true "'
