@@ -1,6 +1,8 @@
 Name:           oxpanel-daemon
-Version:        0.5.0
-Release:        1%{?dist}
+Version:        0.5.1
+# A test build may set another release number (the acceptance rig builds
+# 0.5.1-2 to have something to update to): rpmbuild --define "oxpanel_release 2".
+Release:        %{?oxpanel_release}%{!?oxpanel_release:1}%{?dist}
 Summary:        OxPanel engine: tenants, Nginx sites, apps and databases over a local gRPC API
 License:        Apache-2.0
 URL:            https://github.com/OxServers/oxpanel
@@ -90,6 +92,11 @@ cargo build --release --locked -p oxpanel-daemon -p oxpanel-ctl -p oxpanel-acme
 install -D -m 0755 target/release/oxpanel-daemon %{buildroot}%{_sbindir}/oxpanel-daemon
 install -D -m 0755 target/release/oxpanel-ctl    %{buildroot}%{_bindir}/oxpanel-ctl
 install -D -m 0755 target/release/oxpanel-acme   %{buildroot}%{_libexecdir}/oxpanel/oxpanel-acme
+# The installer of this version and the update command that runs it
+# (oxpanel-update: the newest package from the repository, then the
+# installer's steps; docs/HANDBOOK.md section 12).
+install -D -m 0755 install.sh %{buildroot}%{_datadir}/oxpanel/install.sh
+install -D -m 0755 packaging/oxpanel-update %{buildroot}%{_sbindir}/oxpanel-update
 # OxPanel's sendmail under the name Dovecot's autoresponders run (the daemon
 # binary acts as sendmail when called by that name).
 ln -s ../../sbin/oxpanel-daemon %{buildroot}%{_libexecdir}/oxpanel/sendmail
@@ -152,6 +159,7 @@ if [ "$1" -eq 0 ] && /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/semodu
 %license LICENSE
 %doc oxpanel-daemon/README.md
 %{_sbindir}/oxpanel-daemon
+%{_sbindir}/oxpanel-update
 %{_bindir}/oxpanel-ctl
 %dir %{_libexecdir}/oxpanel
 %{_libexecdir}/oxpanel/oxpanel-acme
@@ -176,6 +184,7 @@ if [ "$1" -eq 0 ] && /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/semodu
 %dir %{_datadir}/oxpanel
 %dir %{_datadir}/oxpanel/selinux
 %{_datadir}/oxpanel/selinux/oxpanel.cil
+%{_datadir}/oxpanel/install.sh
 %dir %{_datadir}/oxpanel/fail2ban
 %{_datadir}/oxpanel/fail2ban/oxpanel-sshd.local
 %{_datadir}/oxpanel/fail2ban/oxpanel-mail.local
@@ -183,6 +192,19 @@ if [ "$1" -eq 0 ] && /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/semodu
 %{_datadir}/oxpanel/fail2ban/filter.d/oxpanel-webmail.conf
 
 %changelog
+* Sun Dec 06 2026 OxPanel contributors - 0.5.1-1
+- Install and update from the signed OxPanel repository (static files:
+  <root>/<channel>/el9/<arch>/, metadata signed by the release key):
+  curl -fsSL https://repo.oxpanel.io/install.sh | sudo bash. install.sh
+  checks the newest package against the pinned key before any change and
+  installs the file it checked; --repo-url, --channel stable|testing.
+- oxpanel-update (new, with the installer in /usr/share/oxpanel/install.sh):
+  the newest engine from the repository, then every installer step, run by
+  the new package's installer; --check, --to VERSION (rollback within a
+  minor version), --panel-rpm FILE (the panel after the engine, its engine
+  requirement checked first). The repository file is written with
+  enabled=0, so dnf upgrade never updates OxPanel without its host steps.
+- install.sh works when read from a pipe (it stopped at its first line).
 * Wed Dec 02 2026 OxPanel contributors - 0.5.0-1
 - Disk limits on ext4: user quotas on an ext4 file system holding the homes
   (the root file system included) are set, read and reconciled with

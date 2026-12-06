@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# oxpanel-update: update OxPanel from its repository, in one step: the newest
+# engine package (checked against the OxPanel release key before anything
+# changes), then every installer step, run by the installer that came with the
+# new package. Nothing else updates OxPanel: the repository is not enabled for
+# dnf, so `dnf upgrade` and dnf-automatic leave it alone. See docs/HANDBOOK.md
+# section 12.
+set -euo pipefail
+INSTALLER=/usr/share/oxpanel/install.sh
+if [ "${1:-}" = -h ] || [ "${1:-}" = --help ]; then
+  cat <<'EOF'
+Usage: oxpanel-update [options]
+
+Updates OxPanel from the repository recorded in /etc/yum.repos.d/oxpanel.repo
+(written by the installer): the engine, then the installer's steps. Keeps
+everything the server has; asks nothing.
+
+  --check               say what would change; change nothing
+  --to VERSION          install this version instead of the newest (e.g. 0.5.1-1);
+                        an older one too (a rollback, within the same minor version)
+  --force-rollback      with --to: allow an older minor version (see the handbook)
+  --panel-rpm FILE      also update the panel from this package file, after the
+                        engine (its engine requirement is checked first)
+  --channel NAME        stable or testing (kept for later updates)
+  --repo-url URL        another repository root, e.g. a mirror (kept for later updates)
+
+Every other install.sh option is accepted too (install.sh --help). The log is
+/var/log/oxpanel-install.log; the last line says RESULT: ok changes=N ...
+EOF
+  exit 0
+fi
+[ "$(id -u)" -eq 0 ] || { echo "oxpanel-update: run as root (sudo oxpanel-update)" >&2; exit 1; }
+[ -r "$INSTALLER" ] || { echo "oxpanel-update: $INSTALLER is missing (reinstall oxpanel-daemon)" >&2; exit 1; }
+exec bash "$INSTALLER" --update --yes "$@"

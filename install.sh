@@ -5,8 +5,11 @@
 #   sudo ./install.sh --yes                   unattended, with the safe defaults
 #   sudo ./install.sh --yes --fail2ban --enable-epel --quota --reboot
 #   sudo ./install.sh --help                  every option
+#   curl -fsSL https://repo.oxpanel.io/install.sh | sudo bash      from the repository
+#   sudo oxpanel-update                       update a server installed from the repository
 #
-# It installs the engine RPM and performs every host step of docs/HANDBOOK.md
+# It installs the engine RPM (beside it, given, or from the signed OxPanel
+# repository) and performs every host step of docs/HANDBOOK.md
 # section 3 as a separate, logged stage. It is idempotent (a second run changes
 # nothing and says so) and resumable (a failed stage is simply run again; every
 # stage looks at the host, not at a record of what it did before).
@@ -19,16 +22,15 @@
 # /var/lib/oxpanel-installer/status. Licence: Apache-2.0.
 set -euo pipefail
 
-INSTALLER_VERSION="0.5.0"
+INSTALLER_VERSION="0.5.1"
 
 # ---------------------------------------------------------------------------
-# Where a real release would be fetched from. NOT SET: there is no published
-# repository yet, and this script never downloads anything by itself. When one
-# exists, put its base URL here (or pass --repo-url); the installer then writes
-# /etc/yum.repos.d/oxpanel.repo with gpgcheck=1 and repo_gpgcheck=1 against the
-# release key below (installed as /etc/pki/rpm-gpg/RPM-GPG-KEY-oxpanel, never
-# fetched) and installs `oxpanel-daemon` from it instead of a local file.
-OXPANEL_REPO_BASEURL=""          # e.g. https://<release host>/el9/x86_64/   (to be decided)
+# The OxPanel repository (static files: docs/RELEASING.md). Packages come from
+# <root>/<channel>/el9/<arch>/; its metadata (repomd.xml.asc) and every package
+# must be signed by the release key below, which this script carries itself
+# (never downloaded). Another root (a mirror, a test server): --repo-url or the
+# environment variable OXPANEL_REPO_URL.
+REPO_URL_DEFAULT="https://repo.oxpanel.io"
 # ---------------------------------------------------------------------------
 # The OxPanel release key (OxServers Packages <oxpackages@oxservers.com>). Every
 # OxPanel package this script installs must carry a signature by this key; its
@@ -38,7 +40,16 @@ OXPANEL_REPO_BASEURL=""          # e.g. https://<release host>/el9/x86_64/   (to
 RELEASE_KEY_FPR="6966D27B642245A7A363A88F8CE14D07CE547C3E"
 # ---------------------------------------------------------------------------
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Where this script is, when it is a file; empty when it is read from a pipe
+# (curl ... | sudo bash): then nothing "beside it" is looked for.
+SELF="${BASH_SOURCE[0]:-}" HERE="" SELF_SUM=""
+if [ -n "$SELF" ] && [ -f "$SELF" ]; then
+  HERE="$(cd "$(dirname "$SELF")" && pwd)"
+  SELF_SUM="$(sha256sum <"$SELF" | cut -c1-64)"
+fi
+# The installer that comes with the engine package (0.5.1 and later), which
+# oxpanel-update runs.
+PKG_INSTALLER=/usr/share/oxpanel/install.sh
 LOG=/var/log/oxpanel-install.log
 STATE_DIR=/var/lib/oxpanel-installer
 ENV_FILE=/etc/oxpanel/daemon.env
@@ -58,6 +69,10 @@ OPT_PANEL_PORT="" OPT_PANEL_HOSTNAME="" OPT_PANEL_ADMIN="" OPT_NO_PANEL="" OPT_P
 OPT_DNS="" OPT_DNS_NAMESERVERS="" OPT_DNS_CONTACT="" OPT_DNS_IPV4="" OPT_DNS_IPV6="" OPT_DISABLE_STOCK_NAMED=""
 OPT_PUBLIC_IPV4="" OPT_PUBLIC_IPV6=""
 OPT_ALLOW_UNSIGNED=""
+OPT_UPDATE=0 OPT_TO="" OPT_CHANNEL="" OPT_FORCE_ROLLBACK=0
+OPT_MARIADB_CLI="" OPT_PHP_CLI="" OPT_NODEJS_CLI=""
+ENGINE_FROM_REPO=0 ENGINE_REPO_CURRENT=0
+CHOICES_FILE=/var/lib/oxpanel-installer/choices
 PANEL_NAME_BEFORE=""
 DNS_KEYS='^OXPANEL_DNS(_NAMESERVERS|_SOA_CONTACT|_IPV4|_IPV6)?='
 OPT_MAIL="" OPT_MAIL_HOSTNAME="" OPT_MAIL_ANTIVIRUS="" OPT_MAIL_WEBMAIL="" OPT_PURGE_MAIL="" OPT_MAIL_RESOLVER=""
@@ -102,9 +117,13 @@ usage() {
 OxPanel installer (AlmaLinux 9)
 
 Usage: install.sh [options] [oxpanel-daemon-*.rpm]
+       curl -fsSL https://repo.oxpanel.io/install.sh | sudo bash [-s -- options]
+       oxpanel-update [--check] [--to VERSION] [--panel-rpm FILE]
 
-The engine RPM is taken from the command line, else from beside this script,
-else (once a repository is configured in this script or with --repo-url) from it.
+The engine RPM is taken from the command line, else (with --repo-url or
+--update) from the repository, else from beside this script, else from the
+OxPanel repository (https://repo.oxpanel.io, the stable channel). Read from a
+pipe (curl ... | bash) the script never asks: it runs as with --yes.
 
 Every OxPanel package (the engine, and the panel) must be signed by the OxPanel
 release key, fingerprint 6966 D27B 6422 45A7 A363  A88F 8CE1 4D07 CE54 7C3E
@@ -134,11 +153,30 @@ General
 
 Packages
   --rpm FILE            engine RPM (also given as a bare argument)
-  --repo-url URL        install from this dnf repository instead of a file (its
-                        packages and metadata must be signed by the release key)
-  --allow-unsigned      install an OxPanel package that carries no signature at
-                        all (a development build); each one is a warning in
-                        RESULT. Never accepts a wrong or broken signature
+  --repo-url URL        the repository's root (a mirror, a test server) instead of
+                        https://repo.oxpanel.io (also: OXPANEL_REPO_URL=URL); its
+                        metadata and packages must be signed by the release key.
+                        Kept in /etc/yum.repos.d/oxpanel.repo for later updates
+  --channel NAME        stable (default) or testing (a release before it goes
+                        to stable; for test servers)
+  --allow-unsigned      install an OxPanel package FILE that carries no signature
+                        at all (a development build); each one is a warning in
+                        RESULT. Never accepts a wrong or broken signature, and
+                        never an unsigned package from a repository
+
+Updates (from the repository; what oxpanel-update runs)
+  --update              update an installed server: the newest engine from the
+                        repository, then every installer step (with the installer
+                        of the new package). Keeps what the server has: never adds
+                        MariaDB, PHP or Node.js that it does not have. Unattended.
+                        Also switches a server installed from a folder to the
+                        repository. With --check: only say what would change
+  --to VERSION          with --update: install this version (e.g. 0.5.1 or
+                        0.5.1-1) instead of the newest, also an older one (a
+                        rollback; within the same minor version only)
+  --force-rollback      with --to: allow going back to an older minor version
+                        (a newer engine may have converted records an older one
+                        cannot read: restore a backup instead if you can)
   --no-nodejs           skip the Node.js 22 stream (Node.js apps then unavailable)
   --switch-nodejs       replace an older installed Node.js by stream 22
   --no-php              skip PHP-FPM and php-cli (PHP sites and PHP scheduled tasks)
@@ -212,7 +250,8 @@ Database browser (optional; phpMyAdmin for the customers' databases)
                         resolve to this host for its certificate
 
 Panel (optional; the panel is a separate product)
-  --panel-rpm FILE      install (or upgrade) the panel RPM, make sure the
+  --panel-rpm FILE      install (or upgrade) the panel RPM (with --update: after
+                        the engine; its engine requirement is checked first), make sure the
                         `panelapi` account exists in group `oxpanel`, put the
                         panel on HTTPS, start it and create its first
                         administrator. An oxpanel-panel-*.rpm beside this
@@ -247,11 +286,15 @@ parse_args() {
       --rpm) [ $# -ge 2 ] || die "--rpm needs a file"; ENGINE_RPM="$2"; shift;;
       --repo-url) [ $# -ge 2 ] || die "--repo-url needs a URL"; OPT_REPO_URL="$2"; shift;;
       --allow-unsigned) OPT_ALLOW_UNSIGNED=yes;;
-      --no-nodejs) OPT_NODEJS=no;;
+      --update) OPT_UPDATE=1;;
+      --to) [ $# -ge 2 ] || die "--to needs a version"; OPT_TO="$2"; shift;;
+      --channel) [ $# -ge 2 ] || die "--channel needs a name"; OPT_CHANNEL="$2"; shift;;
+      --force-rollback) OPT_FORCE_ROLLBACK=1;;
+      --no-nodejs) OPT_NODEJS=no; OPT_NODEJS_CLI=1;;
       --switch-nodejs) OPT_SWITCH_NODEJS=yes;;
-      --no-php) OPT_PHP=no;;
+      --no-php) OPT_PHP=no; OPT_PHP_CLI=1;;
       --mask-php-fpm) OPT_MASK_PHPFPM=yes;;
-      --no-mariadb) OPT_MARIADB=no;;
+      --no-mariadb) OPT_MARIADB=no; OPT_MARIADB_CLI=1;;
       --harden-existing-mariadb) OPT_HARDEN_EXISTING=yes;;
       --fail2ban) OPT_FAIL2BAN=yes;;
       --no-fail2ban) OPT_FAIL2BAN=no;;
@@ -327,9 +370,9 @@ load_answers() {
       epel) [ -n "$OPT_EPEL" ] || OPT_EPEL="$(yesno_value "$key" "$val")";;
       quota) [ -n "$OPT_QUOTA" ] || OPT_QUOTA="$(yesno_value "$key" "$val")";;
       reboot) [ -n "$OPT_REBOOT" ] || OPT_REBOOT="$(yesno_value "$key" "$val")";;
-      mariadb) OPT_MARIADB="$(yesno_value "$key" "$val")";;
-      php) OPT_PHP="$(yesno_value "$key" "$val")";;
-      nodejs) OPT_NODEJS="$(yesno_value "$key" "$val")";;
+      mariadb) OPT_MARIADB="$(yesno_value "$key" "$val")"; OPT_MARIADB_CLI=1;;
+      php) OPT_PHP="$(yesno_value "$key" "$val")"; OPT_PHP_CLI=1;;
+      nodejs) OPT_NODEJS="$(yesno_value "$key" "$val")"; OPT_NODEJS_CLI=1;;
       harden_existing_mariadb) [ -n "$OPT_HARDEN_EXISTING" ] || OPT_HARDEN_EXISTING="$(yesno_value "$key" "$val")";;
       mask_php_fpm) [ -n "$OPT_MASK_PHPFPM" ] || OPT_MASK_PHPFPM="$(yesno_value "$key" "$val")";;
       switch_nodejs) [ -n "$OPT_SWITCH_NODEJS" ] || OPT_SWITCH_NODEJS="$(yesno_value "$key" "$val")";;
@@ -505,6 +548,8 @@ find_engine_rpm() {
     [ -r "$ENGINE_RPM" ] || die "cannot read $ENGINE_RPM"
     return 0
   fi
+  # --repo-url and --update mean the repository; a piped script has no "beside".
+  if [ -n "$OPT_REPO_URL" ] || [ "$OPT_UPDATE" -eq 1 ] || [ -z "$HERE" ]; then return 0; fi
   for f in "$HERE"/oxpanel-daemon-[0-9]*.rpm; do
     [ -e "$f" ] || continue
     case "$f" in *debuginfo*|*debugsource*|*.src.rpm) continue;; esac
@@ -532,8 +577,10 @@ verify_checksum() { # <file>: against SHA256SUMS beside it, when there is one (a
 # is the copy built into this script.
 #
 # Test only: OXPANEL_TEST_RELEASE_KEY_FPR=<fingerprint> makes the key file
-# beside this script the trusted key when it has that fingerprint (the
-# acceptance rig signs its bundles with a throwaway key). Every run says so.
+# beside this script (or OXPANEL_TEST_RELEASE_KEY_FILE, for a script read from
+# a pipe or run from the package) the trusted key when it has that fingerprint
+# (the acceptance rig signs its releases and repositories with a throwaway
+# key). Every run says so.
 TEST_KEY_FPR="$(printf '%s' "${OXPANEL_TEST_RELEASE_KEY_FPR:-}" | tr -d ' ' | tr '[:lower:]' '[:upper:]')"
 SIG_KEY="" SIG_DB="" SIG_FPR=""
 fmt_fpr() { printf '%s' "$1" | sed -E 's/(.{4})/\1 /g; s/ $//; s/^(.{24}) /\1  /'; }
@@ -561,14 +608,16 @@ key_fpr() {
 # script, and make the rpm database that holds that key only.
 release_key() {
   [ -z "$SIG_DB" ] || return 0
-  local beside="$HERE/RPM-GPG-KEY-oxpanel" got want="$RELEASE_KEY_FPR" d="$FLAG_DIR/signatures"
+  local beside="" got want="$RELEASE_KEY_FPR" d="$FLAG_DIR/signatures"
+  if [ -n "$HERE" ]; then beside="$HERE/RPM-GPG-KEY-oxpanel"; fi
   mkdir -p "$d"
   if [ -n "$TEST_KEY_FPR" ]; then
     want="$TEST_KEY_FPR"
-    [ -r "$beside" ] || die "OXPANEL_TEST_RELEASE_KEY_FPR is set, but there is no RPM-GPG-KEY-oxpanel beside install.sh"
+    if [ -n "${OXPANEL_TEST_RELEASE_KEY_FILE:-}" ]; then beside="$OXPANEL_TEST_RELEASE_KEY_FILE"; fi
+    if [ -z "$beside" ] || [ ! -r "$beside" ]; then die "OXPANEL_TEST_RELEASE_KEY_FPR is set, but there is no RPM-GPG-KEY-oxpanel beside install.sh (or OXPANEL_TEST_RELEASE_KEY_FILE)"; fi
     command -v gpg >/dev/null || die "OXPANEL_TEST_RELEASE_KEY_FPR needs gpg (dnf install gnupg2)"
   fi
-  if [ -e "$beside" ]; then
+  if [ -n "$beside" ] && [ -e "$beside" ]; then
     if command -v gpg >/dev/null; then
       got="$(key_fpr "$beside")" || die "$beside is not a single OpenPGP public key. Do not install from this directory: the release key has been replaced or damaged."
       [ "$got" = "$want" ] || die "$beside is not the OxPanel release key: its fingerprint is $(fmt_fpr "$got"), the release key's is $(fmt_fpr "$want"). Someone replaced it; do not install from this directory."
@@ -642,7 +691,7 @@ log_line() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >>"$LOG" 2>/dev/null || 
 
 # verify_packages: every OxPanel package this run would install, before any stage.
 verify_packages() {
-  if [ -n "$ENGINE_RPM" ]; then verify_package "$ENGINE_RPM"; fi
+  if [ -n "$ENGINE_RPM" ] && [ "$ENGINE_FROM_REPO" -ne 1 ]; then verify_package "$ENGINE_RPM"; fi
   if [ -n "$OPT_PANEL_RPM" ]; then verify_package "$OPT_PANEL_RPM"; fi
 }
 
@@ -704,51 +753,239 @@ stage_nodejs() {
   changed "Node.js 22 stream enabled; nodejs and npm installed ($(node --version))"
 }
 
-# ------------------------------------------------------------------ stage: engine
-# The repository's packages and its metadata must be signed by the release key:
-# dnf checks both (gpgcheck, repo_gpgcheck) against the copy installed here from
-# this script (never a key downloaded from the same place as the packages).
+# ------------------------------------------------------------------ the repository
+# The OxPanel repository: static files, metadata and packages signed by the
+# release key. Its root and channel are recorded in the repository file (the
+# "# oxpanel-..." lines) so that later runs and oxpanel-update use the same.
+# The file is written with enabled=0: `dnf upgrade` (and dnf-automatic) never
+# update OxPanel by themselves; oxpanel-update does, with the installer steps.
 REPO_KEY_FILE=/etc/pki/rpm-gpg/RPM-GPG-KEY-oxpanel
+repo_marker() { sed -n "s/^# oxpanel-$1=//p" "$REPO_FILE" 2>/dev/null | tail -1; }
+repo_root() {
+  local u="${OPT_REPO_URL:-${OXPANEL_REPO_URL:-}}"
+  [ -n "$u" ] || u="$(repo_marker root)"
+  [ -n "$u" ] || u="$REPO_URL_DEFAULT"
+  printf '%s' "${u%/}"
+}
+repo_channel() {
+  local c="$OPT_CHANNEL"
+  [ -n "$c" ] || c="$(repo_marker channel)"
+  printf '%s' "${c:-stable}"
+}
+# shellcheck disable=SC2016  # $basearch is dnf's variable, written literally
+repo_baseurl() { printf '%s/%s/el9/$basearch/' "$(repo_root)" "$(repo_channel)"; }
+repo_check_settings() {
+  local u c
+  u="$(repo_root)"; c="$(repo_channel)"
+  case "$c" in stable|testing) ;; *) die "--channel must be stable or testing, not '$c'";; esac
+  printf '%s' "$u" | grep -Eq '^https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$' \
+    || die "the repository address '$u' is not a plain http(s) URL (no user name or password in it, no spaces or quotes)"
+  case "$u" in http://*) warn "the repository is reached over plain HTTP ($u): packages and metadata are still checked against the release key, but use HTTPS where you can (a man in the middle could serve old metadata)";; esac
+}
+
+# dnf with a configuration of its own in this run's private folder: only the
+# OxPanel repository, its metadata checked against the trusted key (the one
+# built into this script); the host's repositories, cache, logs, history and
+# rpm keys are neither used nor changed.
+PRIV=""
+dnf_priv() {
+  dnf -y --setopt=reposdir="$PRIV/repos.d" --setopt=cachedir="$PRIV/cache" --setopt=logdir="$PRIV/log" \
+    --setopt=persistdir="$PRIV/persist" --noplugins --repo oxpanel-fetch "$@"
+}
+repo_prepare() {
+  [ -z "$PRIV" ] || return 0
+  release_key
+  PRIV="$FLAG_DIR/dnf"
+  mkdir -p "$PRIV/repos.d" "$PRIV/cache" "$PRIV/log" "$PRIV/persist" "$PRIV/pkgs"
+  printf '[oxpanel-fetch]\nname=OxPanel (%s)\nbaseurl=%s\nenabled=1\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey=file://%s\nmetadata_expire=0\nskip_if_unavailable=0\n' \
+    "$(repo_channel)" "$(repo_baseurl)" "$SIG_KEY" >"$PRIV/repos.d/oxpanel-fetch.repo"
+}
+# repo_die <dnf output file>: say why the repository could not be used.
+repo_die() {
+  local out="$1" why last
+  cat "$out" >>"$LOG" 2>/dev/null || true
+  last="$(grep -v '^[[:space:]]*$' "$out" | tail -1 | cut -c1-200)"
+  if grep -Eqi 'gpg|signature|repomd\.xml\.asc|public key' "$out"; then
+    why="its metadata is not signed by the OxPanel release key ($(fmt_fpr "$SIG_FPR")), or was changed after signing. Do not use this repository"
+  elif grep -Eqi 'Curl error \((6|7|28|35|60)\)|Could not resolve|Failed to connect|Connection refused|timed out|Status code: 404|Cannot download repomd' "$out"; then
+    why="it cannot be reached, or is not an OxPanel repository (check the address and the network)"
+  else
+    why="dnf could not read it"
+  fi
+  die "the OxPanel repository $(repo_root) (channel $(repo_channel)) cannot be used: $why. dnf said: $last. Nothing was installed or changed."
+}
+# repo_versions <name>: REPO_VERSIONS = every version-release of a package the
+# repository offers, oldest first, one per line. (Globals, not output: a die
+# inside $(...) would only end the subshell.)
+REPO_VERSIONS="" FETCHED=""
+repo_versions() {
+  local out="$PRIV/query.out"
+  if ! dnf_priv -q repoquery --qf '%{version}-%{release}' "$1" >"$PRIV/query.txt" 2>"$out"; then repo_die "$out"; fi
+  # Only version-release lines (dnf may say more, e.g. when it imports the key).
+  REPO_VERSIONS="$(grep -E '^[0-9][0-9A-Za-z.+~_]*-[0-9A-Za-z.+~_]+$' "$PRIV/query.txt" | sort -uV || true)"
+}
+# repo_fetch <name> <version-release>: download that package into the private
+# folder and check it like a package beside this script, but strictly: it must
+# be exactly what the metadata names, and signed (a repository package is
+# never accepted unsigned). FETCHED = the file.
+repo_fetch() {
+  local name="$1" vr="$2" url file got out="$PRIV/fetch.out"
+  dnf_priv -q repoquery --location "$name-$vr" >"$PRIV/location.txt" 2>"$out" || repo_die "$out"
+  url="$(grep -E '^https?://' "$PRIV/location.txt" | head -1 || true)"
+  case "$url" in http://*|https://*) ;; *) die "the repository gave no download address for $name-$vr (got '$url')";; esac
+  file="$PRIV/pkgs/$(basename "$url")"
+  printf '+ curl %s\n' "$url" >>"$LOG"
+  if ! curl -fsS --proto '=https,http' --retry 2 --connect-timeout 20 -o "$file" "$url" 2>"$out"; then
+    die "could not download $name-$vr from $url ($(tail -1 "$out")). Nothing was installed or changed."
+  fi
+  got="$(rpm -qp --nosignature --qf '%{NAME}-%{VERSION}-%{RELEASE}' "$file" 2>/dev/null || true)"
+  [ "$got" = "$name-$vr" ] || die "the repository's file $(basename "$url") is $got, not $name-$vr as its metadata says: the repository was changed after it was signed. Nothing was installed or changed."
+  verify_package_strict "$file"
+  FETCHED="$file"
+}
+verify_package_strict() {
+  local f="$1" base out rc=0
+  base="$(basename "$f")"
+  out="$(LC_ALL=C rpm --dbpath "$SIG_DB" -K "$f" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ]; then case "$out" in *": digests signatures OK") note "signature ok: $base (key $(fmt_fpr "$SIG_FPR"), from the repository)"; return 0;; esac; fi
+  log_line "rpm -K $f: $out"
+  die "$base from the repository FAILED the signature check: it is not signed by the OxPanel release key, or it was changed after signing (rpm: $(printf '%s' "$out" | tail -1)). Packages from a repository are never installed unsigned. Nothing was installed or changed."
+}
+
+# Version comparison of version-release strings (or bare versions).
+vr_cmp() { # <a> <b> -> prints -1, 0 or 1
+  if [ "$1" = "$2" ]; then echo 0; elif [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$1" ]; then echo -1; else echo 1; fi
+}
+minor_of() { printf '%s' "$1" | cut -d. -f1-2; }
+
+# The engine from the repository, decided in the preflight: the newest version
+# (or --to), downloaded and checked; nothing on the host changes here.
+repo_resolve_engine() {
+  local installed versions target
+  repo_check_settings
+  repo_prepare
+  note "repository: $(repo_root) (channel $(repo_channel))"
+  repo_versions oxpanel-daemon; versions="$REPO_VERSIONS"
+  [ -n "$versions" ] || die "the OxPanel repository $(repo_root) (channel $(repo_channel)) offers no oxpanel-daemon package. Nothing was installed or changed."
+  if [ -n "$OPT_TO" ]; then
+    target="$(printf '%s\n' "$versions" | awk -v t="$OPT_TO" '$0==t || index($0, t "-")==1 || index($0, t ".")==1' | tail -1)"
+    [ -n "$target" ] || die "the repository has no oxpanel-daemon $OPT_TO; it offers: $(printf '%s\n' "$versions" | paste -sd' ' -). Nothing was changed."
+  else
+    target="$(printf '%s\n' "$versions" | tail -1)"
+  fi
+  installed="$(cur_version)"
+  note "engine: installed ${installed:-none}; the repository offers $(printf '%s\n' "$versions" | paste -sd' ' -)"
+  ENGINE_FROM_REPO=1
+  if [ -n "$installed" ]; then
+    case "$(vr_cmp "$target" "$installed")" in
+      0) ENGINE_REPO_CURRENT=1; note "the engine is up to date ($installed)"; return 0;;
+      -1)
+        if [ -z "$OPT_TO" ]; then
+          ENGINE_REPO_CURRENT=1
+          warn "the installed engine $installed is newer than any in the repository (newest: $target); it is left as it is"
+          return 0
+        fi
+        if [ "$(minor_of "$target")" != "$(minor_of "$installed")" ] && [ "$OPT_FORCE_ROLLBACK" -ne 1 ]; then
+          die "going back from $installed to $target crosses a minor version: a newer engine may have converted records that an older one cannot read. Restore a backup instead, or run again with --force-rollback if you know the records are compatible. Nothing was changed."
+        fi
+        note "ROLLBACK: $installed -> $target (--to)";;
+    esac
+  fi
+  if [ "$OPT_CHECK" -eq 1 ] && [ "$OPT_UPDATE" -eq 1 ]; then note "would install: oxpanel-daemon-$target"; fi
+  repo_fetch oxpanel-daemon "$target"; ENGINE_RPM="$FETCHED"
+}
+
+# Engine requirements of the panel, checked before anything changes: the
+# panel package to be installed (--panel-rpm), or the installed panel when
+# the engine changes, against the engine version this run leaves behind.
+engine_after() {
+  if [ -n "$ENGINE_RPM" ]; then rpm -qp --qf '%{VERSION}-%{RELEASE}' "$ENGINE_RPM" 2>/dev/null; else cur_version; fi
+}
+req_ok() { # <engine version-release> <op> <required version>
+  local have="$1" op="$2" want="$3" c
+  case "$want" in *-*) ;; *) have="${have%%-*}";; esac
+  c="$(vr_cmp "$have" "$want")"
+  case "$op" in
+    '>=') [ "$c" -ge 0 ];; '>') [ "$c" -gt 0 ];; '<=') [ "$c" -le 0 ];; '<') [ "$c" -lt 0 ];; '='|'==') [ "$c" -eq 0 ];; *) return 0;;
+  esac
+}
+check_panel_requirements() {
+  local engine reqs what op want line
+  engine="$(engine_after)"
+  [ -n "$engine" ] || return 0
+  if [ -n "$OPT_PANEL_RPM" ] && [ -r "$OPT_PANEL_RPM" ]; then
+    what="the panel package $(rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}' "$OPT_PANEL_RPM" 2>/dev/null)"
+    reqs="$(rpm -qp --requires "$OPT_PANEL_RPM" 2>/dev/null | grep '^oxpanel-daemon' || true)"
+  elif installed oxpanel-panel && [ "$engine" != "$(cur_version)" ]; then
+    what="the installed panel $(rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}' oxpanel-panel)"
+    reqs="$(rpm -q --requires oxpanel-panel 2>/dev/null | grep '^oxpanel-daemon' || true)"
+  else
+    return 0
+  fi
+  while read -r line; do
+    [ -n "$line" ] || continue
+    read -r _ op want <<<"$line"
+    [ -n "${want:-}" ] || continue
+    if ! req_ok "$engine" "$op" "$want"; then
+      if [ -n "$OPT_PANEL_RPM" ]; then
+        die "$what needs oxpanel-daemon $op $want, but this run would leave the engine at $engine. Update the engine first (oxpanel-update, or a newer release), then install this panel. Nothing was installed or changed."
+      fi
+      die "$what needs oxpanel-daemon $op $want, but this run would change the engine to $engine. Give the matching panel package in the same run (--panel-rpm FILE), or choose another engine version (--to). Nothing was installed or changed."
+    fi
+  done <<<"$reqs"
+  note "panel requirement met: $(printf '%s' "$reqs" | paste -sd' ' -) (engine $engine)"
+}
+
+# ------------------------------------------------------------------ stage: engine
 setup_repo() {
-  local url="${OPT_REPO_URL:-$OXPANEL_REPO_BASEURL}" want
+  local want
   release_key
   if ! cmp -s "$SIG_KEY" "$REPO_KEY_FILE"; then
     install -D -m 0644 "$SIG_KEY" "$REPO_KEY_FILE"; quiet restorecon "$REPO_KEY_FILE" || true
     changed "installed the release key ($(fmt_fpr "$SIG_FPR")) as $REPO_KEY_FILE"
   fi
-  want="[oxpanel]
-name=OxPanel engine
-baseurl=$url
-enabled=1
+  want="# Written by the OxPanel installer. Not enabled on purpose: dnf upgrade
+# (and dnf-automatic) leave OxPanel alone; update it with: sudo oxpanel-update
+# (the packages, then the installer's steps). See docs/HANDBOOK.md section 12.
+# oxpanel-root=$(repo_root)
+# oxpanel-channel=$(repo_channel)
+[oxpanel]
+name=OxPanel engine ($(repo_channel))
+baseurl=$(repo_baseurl)
+enabled=0
 gpgcheck=1
 repo_gpgcheck=1
 gpgkey=file://$REPO_KEY_FILE
 "
   if [ "$(cat "$REPO_FILE" 2>/dev/null || true)" != "$(printf '%s' "$want")" ]; then
-    printf '%s' "$want" >"$REPO_FILE"; chmod 0644 "$REPO_FILE"
-    changed "wrote $REPO_FILE"
+    printf '%s' "$want" >"$REPO_FILE"; chmod 0644 "$REPO_FILE"; quiet restorecon "$REPO_FILE" || true
+    changed "wrote $REPO_FILE ($(repo_root), channel $(repo_channel); updates: oxpanel-update)"
   fi
 }
 
 stage_engine() {
   local before after target tver
   before="$(cur_version)"
-  if [ -n "$ENGINE_RPM" ]; then
+  if [ "$ENGINE_FROM_REPO" -eq 1 ]; then setup_repo; fi
+  if [ "$ENGINE_REPO_CURRENT" -eq 1 ]; then
+    note "oxpanel-daemon $before is installed (the repository's version)"
+  elif [ -n "$ENGINE_RPM" ]; then
     [ "$(rpm_field "$ENGINE_RPM" NAME)" = oxpanel-daemon ] || die "$ENGINE_RPM is not an oxpanel-daemon package"
     tver="$(rpm_field "$ENGINE_RPM" VERSION)-$(rpm_field "$ENGINE_RPM" RELEASE)"
     if [ -n "$before" ] && version_lt "$tver" "$before"; then
-      warn "installed $before is newer than $tver; not downgrading (downgrade by hand with dnf if you mean it)"
-      return 0
-    fi
-    if [ "$before" = "$tver" ]; then note "oxpanel-daemon $before is already installed"; else
+      if [ "$ENGINE_FROM_REPO" -eq 1 ] && [ -n "$OPT_TO" ]; then
+        note "going back to $(basename "$ENGINE_RPM") from $before (--to)"
+        run dnf -y downgrade "$ENGINE_RPM" || return 1
+      else
+        warn "installed $before is newer than $tver; not downgrading (from the repository: oxpanel-update --to VERSION)"
+        return 0
+      fi
+    elif [ "$before" = "$tver" ]; then note "oxpanel-daemon $before is already installed"; else
       note "installing $(basename "$ENGINE_RPM")${before:+ (upgrade from $before)}"
       run dnf -y install "$ENGINE_RPM" || return 1
     fi
-  elif [ -n "${OPT_REPO_URL:-$OXPANEL_REPO_BASEURL}" ]; then
-    setup_repo
-    run dnf -y install oxpanel-daemon || return 1
   else
-    die "no engine RPM: give one on the command line, put oxpanel-daemon-*.rpm beside install.sh, or configure a repository (OXPANEL_REPO_BASEURL in this script, or --repo-url)"
+    die "no engine RPM: give one on the command line, put oxpanel-daemon-*.rpm beside install.sh, or install from the repository"
   fi
   # The weak dependencies are what the handbook calls required for SFTP and quotas.
   run dnf -y install openssh-server xfsprogs || return 1
@@ -1895,9 +2132,48 @@ uninstall_mail() {
 }
 
 # ------------------------------------------------------------------ main
+stage_selected() { [ -z "$OPT_ONLY" ] || printf ',%s,' "$OPT_ONLY" | grep -q ",$1,"; }
+
+# --update keeps what the server has. MariaDB, PHP and Node.js come from what
+# the last full run recorded, else (servers installed by 0.5.0 or older) from
+# what is installed: an update never adds one of them unasked.
+apply_update_choices() {
+  local v
+  if [ -r "$CHOICES_FILE" ]; then
+    v="$(sed -n 's/^mariadb=//p' "$CHOICES_FILE" | tail -1)"; [ -n "$OPT_MARIADB_CLI" ] || [ -z "$v" ] || OPT_MARIADB="$v"
+    v="$(sed -n 's/^php=//p' "$CHOICES_FILE" | tail -1)"; [ -n "$OPT_PHP_CLI" ] || [ -z "$v" ] || OPT_PHP="$v"
+    v="$(sed -n 's/^nodejs=//p' "$CHOICES_FILE" | tail -1)"; [ -n "$OPT_NODEJS_CLI" ] || [ -z "$v" ] || OPT_NODEJS="$v"
+  else
+    [ -n "$OPT_MARIADB_CLI" ] || { if installed mariadb-server; then OPT_MARIADB=yes; else OPT_MARIADB=no; fi; }
+    [ -n "$OPT_PHP_CLI" ] || { if installed php-fpm; then OPT_PHP=yes; else OPT_PHP=no; fi; }
+    [ -n "$OPT_NODEJS_CLI" ] || { if command -v node >/dev/null; then OPT_NODEJS=yes; else OPT_NODEJS=no; fi; }
+  fi
+  say "      update: keeping what this server has (mariadb=$OPT_MARIADB php=$OPT_PHP nodejs=$OPT_NODEJS)"
+}
+
+# After the engine stage of a run from the repository: when the new package
+# brought an installer other than this one, the rest of the run is done by it
+# (it knows the new version's host steps). Same arguments; what this run
+# changed so far is carried over into its RESULT.
+maybe_reexec() {
+  local carry
+  [ "$ENGINE_FROM_REPO" -eq 1 ] && [ -z "${OXPANEL_INSTALLER_REEXEC:-}" ] && [ -r "$PKG_INSTALLER" ] || return 0
+  [ "$(sha256sum <"$PKG_INSTALLER" | cut -c1-64)" != "$SELF_SUM" ] || return 0
+  carry="$(mktemp -d)"
+  cp "$CHANGE_FILE" "$carry/changes"; cp "$WARN_FILE" "$carry/warnings"
+  say "      continuing with the installer of the new package ($PKG_INSTALLER, $(rpm -qf --qf '%{NAME}-%{VERSION}-%{RELEASE}' "$PKG_INSTALLER" 2>/dev/null))"
+  rm -rf "$FLAG_DIR"
+  OXPANEL_INSTALLER_REEXEC="$carry" exec bash "$PKG_INSTALLER" "${ORIG_ARGS[@]}"
+}
+ORIG_ARGS=()
+
 main() {
+  ORIG_ARGS=("$@")
   parse_args "$@"
   [ "$(id -u)" -eq 0 ] || { echo "ERROR: run as root (sudo ./install.sh)" >&2; exit 1; }
+  # An update never asks anything (oxpanel-update runs it unattended).
+  if [ "$OPT_UPDATE" -eq 1 ]; then OPT_YES=1; fi
+  if [ -n "$OPT_TO" ] && [ "$OPT_UPDATE" -ne 1 ]; then echo "ERROR: --to goes with --update (oxpanel-update --to VERSION)" >&2; exit 1; fi
   if [ "$OPT_CHECK" -eq 1 ]; then
     # --check changes nothing on the host: no state directory, not even the log.
     LOG=/dev/null
@@ -1907,7 +2183,9 @@ main() {
   fi
   load_answers
   # A release bundle that contains the panel installs it (--no-panel: not).
-  if [ -z "$OPT_PANEL_RPM" ] && [ "$OPT_NO_PANEL" != yes ] && [ "$OPT_UNINSTALL" -ne 1 ]; then
+  # Not for a run from the repository: the panel comes from --panel-rpm there.
+  if [ -z "$OPT_PANEL_RPM" ] && [ "$OPT_NO_PANEL" != yes ] && [ "$OPT_UNINSTALL" -ne 1 ] && [ -n "$HERE" ] \
+     && [ "$OPT_UPDATE" -ne 1 ] && [ -z "$OPT_REPO_URL" ]; then
     local f
     for f in "$HERE"/oxpanel-panel-[0-9]*.rpm; do
       if [ -e "$f" ]; then OPT_PANEL_RPM="$f"; OPT_PANEL_ACCOUNT=yes; fi
@@ -1915,19 +2193,43 @@ main() {
   fi
   if [ "$OPT_NO_PANEL" = yes ]; then OPT_PANEL_RPM=""; fi
   if [ "$OPT_YES" -ne 1 ] && [ -t 0 ] && [ -t 1 ]; then INTERACTIVE=1; fi
+  # Read from a pipe (curl ... | bash), the rest of the script is still in
+  # stdin: no command of this run may read it. (Unattended then: see above.)
+  if [ ! -t 0 ]; then exec </dev/null; fi
   FLAG_DIR="$(mktemp -d)"; CHANGE_FILE="$FLAG_DIR/changes"; WARN_FILE="$FLAG_DIR/warnings"; : >"$CHANGE_FILE"; : >"$WARN_FILE"
   trap 'rm -rf "$FLAG_DIR"' EXIT
-  say "OxPanel installer $INSTALLER_VERSION ($(date -u +%FT%TZ)); log: $([ "$OPT_CHECK" -eq 1 ] && echo "none (--check writes nothing)" || echo "$LOG")"
+  # Continued from an older installer (maybe_reexec): take over its changes.
+  if [ -n "${OXPANEL_INSTALLER_REEXEC:-}" ] && [ -d "$OXPANEL_INSTALLER_REEXEC" ] && [ "$(stat -c '%u %a' "$OXPANEL_INSTALLER_REEXEC")" = "0 700" ]; then
+    cat "$OXPANEL_INSTALLER_REEXEC/changes" >>"$CHANGE_FILE" 2>/dev/null || true
+    cat "$OXPANEL_INSTALLER_REEXEC/warnings" >>"$WARN_FILE" 2>/dev/null || true
+    rm -rf "$OXPANEL_INSTALLER_REEXEC"
+  fi
+  local origin=""
+  if [ -n "$SELF" ] && [ "$(readlink -f "$SELF" 2>/dev/null)" = "$PKG_INSTALLER" ]; then origin=", from $(rpm -qf --qf '%{NAME}-%{VERSION}-%{RELEASE}' "$PKG_INSTALLER" 2>/dev/null)"; fi
+  [ -n "$HERE" ] || origin=", read from a pipe: unattended"
+  say "OxPanel installer $INSTALLER_VERSION ($(date -u +%FT%TZ)$origin); log: $([ "$OPT_CHECK" -eq 1 ] && echo "none (--check writes nothing)" || echo "$LOG")"
   test_key_banner
 
   if [ "$OPT_UNINSTALL" -eq 1 ]; then do_uninstall; exit 0; fi
+  if [ "$OPT_UPDATE" -eq 1 ]; then
+    installed oxpanel-daemon || die "nothing to update: OxPanel is not installed here (install it: curl -fsSL $REPO_URL_DEFAULT/install.sh | sudo bash)"
+    apply_update_choices
+  fi
 
   say "[preflight] checking the host"
   preflight
   find_engine_rpm
-  if [ -n "$ENGINE_RPM" ]; then say "      engine package: $ENGINE_RPM"; fi
+  if [ -n "$ENGINE_RPM" ]; then say "      engine package: $ENGINE_RPM"
+  elif stage_selected engine; then repo_resolve_engine; fi
   # Signatures and checksums of every package to install, before any change.
   verify_packages
+  check_panel_requirements
+  if [ "$OPT_UPDATE" -eq 1 ]; then
+    local last; last="$(sed -n 's/^version=//p' "$STATE_DIR/status" 2>/dev/null | tail -1)"
+    if [ -n "$last" ] && [ "$last" != "$(cur_version)" ]; then
+      note "the engine was changed to $(cur_version) outside this installer (its last run finished with $last): this run completes the installer's steps for it"
+    fi
+  fi
   if [ "$OPT_CHECK" -eq 1 ]; then say "RESULT: preflight ok"; exit 0; fi
 
   # Decisions come first so that the rest can run unattended.
@@ -1959,6 +2261,7 @@ enabled afterwards (fail2ban needs its updates). Disable it later with: dnf conf
   PANEL_NAME_BEFORE="$(sed -n 's/^NAME=//p' /etc/oxpanel-panel/setup.conf 2>/dev/null | tail -1 || true)"
   stage nodejs   "Node.js 22 module stream"                      stage_nodejs
   stage engine   "OxPanel engine package"                        stage_engine
+  if stage_selected engine; then maybe_reexec; fi
   stage selinux  "SELinux booleans and the OxPanel policy module" stage_selinux
   stage nginx    "Nginx enabled"                                  stage_nginx
   stage mariadb  "MariaDB (tenant databases)"                     stage_mariadb
@@ -2134,6 +2437,10 @@ everything else is installed and checked, or leave it to you and tell you exactl
   fi
 }
 
+# How to run this installer again: this file, or (read from a pipe) the copy
+# that came with the engine package.
+again_cmd() { if [ -n "$HERE" ]; then printf '%s/install.sh' "$HERE"; else printf '%s' "$PKG_INSTALLER"; fi; }
+
 finish() {
   local n w reboot=no
   n="$(wc -l <"$CHANGE_FILE")"; w="$(wc -l <"$WARN_FILE")"
@@ -2155,18 +2462,23 @@ finish() {
     say "  (your own instead: oxpanel-panel-setup certificate --cert FULLCHAIN.pem --key KEY.pem)"
   fi
   printf 'result=ok\nversion=%s\nchanges=%s\nwarnings=%s\nreboot_required=%s\nfinished=%s\n' "$(cur_version)" "$n" "$w" "$reboot" "$(date -u +%FT%TZ)" >"$STATE_DIR/status"
+  # What a full run decided about the optional base components, for --update.
+  if [ -z "$OPT_ONLY" ]; then printf 'mariadb=%s\nphp=%s\nnodejs=%s\n' "$OPT_MARIADB" "$OPT_PHP" "$OPT_NODEJS" >"$CHOICES_FILE"; fi
+  if [ -n "$(repo_marker root)" ]; then
+    say "Updates come from $(repo_marker root) (channel $(repo_marker channel)): sudo oxpanel-update   (oxpanel-update --check: only look)"
+  fi
   if [ "$reboot" = yes ]; then
     say "RESULT: ok changes=$n warnings=$w reboot_required=yes"
     if [ "$OPT_REBOOT" = yes ]; then
       say "Rebooting now so that disk quotas take effect. After the reboot run this installer again:"
-      say "    sudo $HERE/install.sh$([ "$OPT_YES" -eq 1 ] && echo ' --yes') --quota"
+      say "    sudo $(again_cmd)$([ "$OPT_YES" -eq 1 ] && echo ' --yes') --quota"
       say "it notices that quotas are active and finishes the verification."
       systemctl reboot
     else
       say ""
       say "What remains: a reboot, so that disk quotas take effect. Everything else is installed and running."
       say "  1. reboot when it suits you:   sudo systemctl reboot"
-      say "  2. afterwards run again:       sudo $HERE/install.sh$([ "$OPT_YES" -eq 1 ] && echo ' --yes') --quota"
+      say "  2. afterwards run again:       sudo $(again_cmd)$([ "$OPT_YES" -eq 1 ] && echo ' --yes') --quota"
       say "     (it notices that quotas are active and finishes the verification; 'oxpanel-ctl host info' then shows disk_quota=true)"
     fi
   else
