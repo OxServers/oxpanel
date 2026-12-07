@@ -157,6 +157,14 @@ features_apps() {
   sleep 0.2
   for _ in 1 2 3; do apps_install apatk apatk.test dl >> "$APX/dl.log"; ctl apps list --tenant apatk | sed -n 's/^installation=\([^ ]*\) .*/\1/p' | while read -r i; do ctl apps remove --tenant apatk "$i" >/dev/null; done; done
   wait "$racer" 2>/dev/null
+  # The racer may plant its last link just after a job ended and the engine removed that job's files: the
+  # engine then (rightly) reports "a download left behind". That link is the attacker's litter, not the
+  # engine's: say so and take it away, so the phase's final drift check judges the engine alone.
+  local litter; litter="$(find /var/lib/oxpanel-apps/download -mindepth 1 -name 'ajob*' 2>/dev/null | wc -l)"
+  if [ "$litter" != 0 ]; then
+    info "the racer left $litter file(s) behind after the jobs ended; Reconcile reports $(oxpanel-ctl host reconcile 2>&1 | grep -c 'a download left behind') of them"
+    find /var/lib/oxpanel-apps/download -mindepth 1 -name 'ajob*' -delete
+  fi
   info "download race outcomes: $(grep -o 'code=[a-z_-]*' "$APX/dl.log" | sort | uniq -c | tr '\n' ';')"
   check "root never copied /etc/shadow into the cache" bash -c '! ls /var/lib/oxpanel-apps/verified/"$1".tar.gz >/dev/null 2>&1 && ! grep -rqs "^root:" /var/lib/oxpanel-apps/verified' _ "$shadow_sum"
 
