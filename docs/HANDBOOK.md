@@ -224,6 +224,64 @@ The panel package is checked against the release key like the engine, and its
 engine requirement (`Requires: oxpanel-daemon >= …`) against the engine version
 being installed, before anything changes.
 
+**Adding the panel later.** A server installed without the panel (only the
+engine, perhaps with email, the database browser and login banning) gets it
+later with one command. Copy the panel package to the server (for example to
+`/root`), then:
+
+```sh
+sudo oxpanel-update --panel-rpm /root/oxpanel-panel-0.6.0-1.el9.x86_64.rpm
+```
+
+What happens, step by step:
+
+1. The engine is looked up in the repository. If it is already the newest, it is
+   left alone (`the engine is up to date`); if a newer one is there, it is
+   installed first.
+2. The panel package is checked against the release key (`signature ok:
+   oxpanel-panel-…`) and its engine requirement against the engine (`panel
+   requirement met: …`). An unsigned panel, or one signed by another key, is
+   refused here and **nothing is changed** (`ERROR: … is not signed …` or
+   `ERROR: … FAILED the signature check …`, both ending `Nothing was installed`).
+3. The panel is installed, the `panelapi` account is checked, the panel is put on
+   HTTPS on its own port 8443, started, and 8443/tcp is opened in firewalld. Email,
+   the database browser and login banning stay exactly as they were, and the panel
+   sees them at once.
+4. The first administrator is created. Its one-time password is printed **only on
+   the screen** (never in the log). The run ends like this:
+
+   ```
+   The panel: https://mail.example.net:8443/
+     administrator:      admin
+     one-time password:  <printed here, once>
+     It is shown only now. Sign in, then choose a new password and set up two-factor authentication.
+
+   panel administrator created; its one-time password was printed on the terminal (not logged)
+   The panel's certificate: self-signed (automatic certificate: pending — …)
+     (your own instead: oxpanel-panel-setup certificate --cert FULLCHAIN.pem --key KEY.pem)
+   Updates come from https://repo.oxpanel.io (channel stable): sudo oxpanel-update   (oxpanel-update --check: only look)
+   RESULT: ok changes=5 warnings=0 reboot_required=no
+   ```
+
+   Write the password down before you close the window. Open the address (with
+   email on, the panel is named after the mail host name; any name or address of
+   the server works on port 8443), sign in as `admin` with that password, choose
+   a new password and set up two-factor authentication. Until the panel's name
+   points at this server and its automatic certificate arrives, the browser warns
+   about the self-signed certificate.
+
+`sudo oxpanel-update --check --panel-rpm FILE` does the checks of steps 1 and 2
+and changes nothing. Running the same command again later changes nothing
+(`RESULT: ok changes=0`) and prints no new password. The package's own installer
+does the same: `sudo bash /usr/share/oxpanel/install.sh --yes --panel-rpm FILE`,
+and so does the hosted installer with `--update`:
+`curl -fsSL https://repo.oxpanel.io/install.sh | sudo bash -s -- --update --panel-rpm FILE`.
+All three end with the same lines. In all of them login banning set up earlier
+stays on; engine 0.5.2's installer then says, wrongly, `not requested (--fail2ban):
+SSH/SFTP password guessing is limited only by sshd's own penalties` in its
+`[fail2ban]` stage (later versions say `set up earlier and left as it is`);
+`sudo fail2ban-client status sshd` shows that it is running.
+
 #### From a release folder
 
 The release is also a folder (`make dist` builds it and `make sign` signs it; see
@@ -331,11 +389,31 @@ engine would refuse to start with it). A later run that does not mention them ke
 
 #### Switching on an optional feature later
 
-On a host that is already installed, run the installer again from the release
-directory with the feature's options and `--only` naming the stages it needs
-(one stage, or a comma-separated list; they run in the usual order, after the
-preflight checks), so nothing else is touched. Each command is idempotent: run it
-again after fixing whatever it reports; a second run says `changes=0`.
+On a host that is already installed, run the installer again with the feature's
+options and `--only` naming the stages it needs (one stage, or a comma-separated
+list; they run in the usual order, after the preflight checks), so nothing else
+is touched. Each command is idempotent: run it again after fixing whatever it
+reports; a second run says `changes=0`.
+
+**Where the installer is.** It depends on how the server was installed:
+
+- **Installed from the repository** (the one-line `curl … | sudo bash`): there is
+  no `install.sh` in your current folder. The installer came with the engine
+  package and lives at **`/usr/share/oxpanel/install.sh`**. Wherever the examples
+  below say `sudo ./install.sh`, type `sudo bash /usr/share/oxpanel/install.sh`
+  instead. For example, the database browser added later to a server installed
+  from the repository:
+
+  ```sh
+  sudo bash /usr/share/oxpanel/install.sh --yes --only db-browser --db-browser --db-browser-hostname db.example.net --enable-epel
+  ```
+
+  It installs phpMyAdmin, switches the browser on and ends with
+  `RESULT: ok changes=N warnings=0 reboot_required=no`; the same command again
+  ends with `RESULT: ok changes=0 …`. Email and the other parts already on the
+  server stay as they are.
+- **Installed from a release folder**: go into that folder (`cd
+  oxpanel-0.5.2-release`) and use `sudo ./install.sh` as written.
 
 ```sh
 # DNS hosting: BIND as oxpanel-dns, port 53 opened. Needs the two name servers,
@@ -2422,6 +2500,7 @@ workstation; you only need `/dev/kvm` to be readable — and drives it over SSH.
 | `INSTALL=upgrade` | | Installs the 0.1.0 RPM (built from `OLD_REF`, default `d38bae2`, by `make rpm-old`) by hand, creates tenants and sites, then upgrades with the release's `install.sh` (phase 12). Default phases `10 12 20 30`. |
 | `INSTALL=repo` | | The signed repository. Builds the release (0.5.2-1), the same version as release 2 (0.5.2-2, what an update brings) and the previous release (`OLD_REF`, default `v0.5.0`), and arranges them into repository states signed with a throwaway key (`scripts/test-sign-repo.sh`: `make sign`, `make repo`, `make sign-repo` with the test override). The VM serves them to itself over HTTPS (`https://repo.oxacc.test:9443`, a local authority it trusts, static files only and no directory listings, like GitHub Pages); nothing leaves the VM. Phase 08: on the fresh host the one-line install is refused, changing nothing, for changed metadata, metadata signed by another key, a package changed after signing, an unsigned package, a package signed by another key and an unreachable repository; the careful install (`gpgv`) is checked. Phase 10: the one-line install, with the panel from a file (`OLD_PANEL_RPM`). Phase 13: `oxpanel-update` (refused while the metadata is changed; a panel needing a newer engine refused; then the engine and the newer panel from `PANEL_RPM`, in that order), a plain `dnf upgrade` leaving OxPanel alone, rollback to 0.5.2-1 and 0.5.0 and back, uninstall. Default phases `08 10 13`. |
 | `INSTALL=repo-upgrade` | | A server of the previous release (`OLD_REF=v0.5.0`) installed from its signed folder (`OLD_FROM=bundle`, the default) or by its own `install.sh --repo-url` from a repository (`OLD_FROM=repo`), switched to the repository by the hosted installer (`--update`) and updated with `oxpanel-update`; sites answer and reconcile is clean throughout. Default phases `10 13 30`. |
+| `INSTALL=repo-panel-later` | | The panel added later: needs `PANEL_RPM=…`. The repository is prepared as for `INSTALL=repo`; the panel is test-signed, and also kept unsigned and signed by another key. Phase 10 installs the engine only with the one-line install (`--fail2ban --enable-epel --mail …`), then adds the database browser with `/usr/share/oxpanel/install.sh --yes --only db-browser …`; phase 27 adds the panel by the route `PANEL_LATER_ROUTE` names (`A`, the default: `oxpanel-update --panel-rpm FILE`; `B`: `/usr/share/oxpanel/install.sh --yes --panel-rpm FILE`; `C`: the hosted installer with `--update --panel-rpm FILE`), and runs the other two afterwards. Default phases `10 27 30`. |
 | `INSTALL=product` | | The whole product: needs `PANEL_RPM=/path/oxpanel-panel-X.rpm` (built in the panel's repository). Builds the release with the panel in it (`make dist PANEL_RPM=…`) and runs `install.sh --yes --fail2ban --enable-epel --mail --mail-hostname mail.oxacc.test --no-mail-antivirus` on a host with firewalld (email on from the start), keeping the first administrator's one-time password it prints; asserts a second run changes nothing and creates no second administrator. The test host never reaches out: a unit drop-in sets `OXPANEL_MAIL_PORT25_CHECK=off` and points `OXPANEL_ACME_DIRECTORY_URL` at nothing before the engine first starts, and while phase 25 drives email a firewall rule refuses connections to port 25 of any other host. Default phases `10 25 20 30 60 95`. With `KEEP=1` the panel is also reachable from the workstation at `https://127.0.0.1:8443/` and the VM's port 443 at `127.0.0.1:8444` (a browser, or the panel's Playwright suites with `make ui-e2e-host`). |
 | `ROOTFS=ext4` | `xfs` | Before anything is installed, phase 05 makes the VM's root an ext4 file system holding `/home` (the cloud image's XFS root copied, labels and all, to a second disk, which becomes the root at a reboot): the commonest VPS layout. Default phases `05 10 14 20 30 60 95` (`INSTALL=installer`), `05 10 12 14 20 30 60` (`INSTALL=upgrade`). |
 | `OLD_REF=v0.4.0` | `v0.2.0` | `INSTALL=upgrade`: the release the old RPM (and its installer) is built from. |
@@ -2439,6 +2518,7 @@ Phases: **05** (`ROOTFS=ext4`) the root file system becomes ext4, then a reboot 
 **14** (`ROOTFS=ext4`) disk limits on the ext4 root in use: `install.sh --quota` switches quotas on while a process keeps writing in `/home`, with no reboot (or, after `install.sh --yes --quota` in phase 10, checks what it did); the fstab options, the quota file's label, the boot-time quotacheck drop-in; a second run changes nothing; then limits through the engine for files written as the account directly, over SFTP, by PHP and by the file manager, the inode limit, usage equal to `du`, raising, lowering and removing a limit, drift and its repair, deletion, a limit on an account the old engine made (upgrade), zero AVC denials (audit log and kernel log). Phase 60 then checks after the reboot that `quotaon.service` switched them on and the limit holds ·
 **15** host preparation for disk quotas: runs §9.1's block (in installer mode the installer already did it, and is run again after the reboot), reboots, checks the quota option is on ·
 **16** (installer mode) fail2ban: wrong SFTP passwords from one address of a network namespace get it banned, a correct login from another address works, an address on the ignore list is never banned, no AVC denials ·
+**27** (`INSTALL=repo-panel-later`) the panel added to an engine-only server from the repository: an unsigned panel and one signed by another key are refused with nothing changed; the chosen route installs the panel, creates `panelapi`, serves it on 8443 (opened in firewalld), prints the first administrator's one-time password (never logged); the administrator signs in over HTTPS and the panel sees email, the database browser and login banning installed before it; every route run again changes nothing; reconcile clean, no request to a real certificate authority, zero AVC denials ·
 **25** (product mode) the panel as a deployed service (unit, `panelapi`, SELinux domain, socket and file modes, Nginx order, firewall, reconcile clean), its transport (HTTPS, HTTP/2, TLS versions, body limits, the proxy secret on the socket), then **the whole product driven through the panel's HTTPS API as a browser does** (`phases/product/drive.py`: cookie, CSRF token, Origin, forced password change, two-factor enrolment; plan, reseller, customer and hosting account; static, PHP and Node.js sites fetched through Nginx; content uploaded over SFTP; certificate upload; the file manager (chunked upload, listing, editor, downloads compared byte for byte and their headers); PHP settings seen by a PHP page; a scheduled task run now; DNS hosting switched on with the installer and a record resolved with `dig`; email (`phases/product/mail.py`: a mail domain whose records appear in the hosted zone, mailboxes with a generated and a chosen password, delivery on port 25 read over IMAPS and POP3S with them, submission on 587 and 465, sending as another mailbox refused, the DKIM signature verified against the key the panel shows, forwarder, catch-all, autoresponder, a plan's mailbox, size and hourly sending limits enforced, an external provider and back, DKIM rotation in one step and in two steps, the deliverability check, the queue as administrator, webmail opened and signed in to with the panel-made password, a suspended account's mail frozen and deferred, another customer refused, mailbox deletion, mail in the backup restored, the account deletion refused with `account_has_mail` and then done in one step leaving nothing behind, and the domain taken up by another account); database used from PHP; backup and restore; suspend and resume; the database trash emptied, then the one-step deletion of the account), and what a tenant's code can reach of the panel (socket, database, secret, key; forged forwarding headers) ·
 **20** the 1219-check integration suite on the real host (`tests-integration/run-inside.sh`: everything above plus HTTPS and ACME against a local test CA, SFTP, quotas, databases and backups) ·
 **24** one-click apps: the fixture "WordPress" release installed for real from a `file://` source (SHA-1, unpacking and php-cli as the account, database), served by Nginx and PHP-FPM, its login checked; list, reset, automatic updates, refusals, removal into the trash, the account's quota exhausted during the unpacking; one real download from wordpress.org, SKIPPED visibly when the VM cannot reach it ·
@@ -2528,7 +2608,8 @@ run `sudo oxpanel-update` afterwards and it completes the installer steps (it
 says so).
 
 **The panel from a file.** The panel is not in the public repository. To update
-both, give the new panel package to the same command:
+both, give the new panel package to the same command (on a server that has no
+panel yet, the same command adds it: see "Adding the panel later" in §3.0):
 
 ```sh
 sudo oxpanel-update --panel-rpm /root/oxpanel-panel-0.7.0-1.el9.x86_64.rpm
@@ -2554,6 +2635,12 @@ refused unless `--force-rollback`, because a newer engine may have converted its
 records in a way the older one cannot read; restore a backup instead. Versions
 before 0.5.1 have no `oxpanel-update`; from such a version, come back with the
 hosted installer: `curl -fsSL https://repo.oxpanel.io/install.sh | sudo bash -s -- --update`.
+
+**Where the installer is.** On a server installed from the repository the
+installer is `/usr/share/oxpanel/install.sh` (it comes with the engine package;
+`oxpanel-update` runs it with `--update --yes`). There is no `./install.sh`
+there: to add a part later, run `sudo bash /usr/share/oxpanel/install.sh --yes
+--only …` (§3.0, "Switching on an optional feature later").
 
 **A server installed from a folder** (any version) is switched to the repository
 by running the hosted installer once with `--update`:
