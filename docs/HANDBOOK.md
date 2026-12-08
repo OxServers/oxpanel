@@ -158,6 +158,150 @@ the installer keeps running; sign in again and type `tmux attach` to see it.
 (`screen` works the same way, if you already have it; on AlmaLinux 9 it comes
 from EPEL.)
 
+#### Step by step: a new server from start to finish
+
+This is the whole installation in order, with the exact commands. The parts
+after it explain each piece in detail. The examples use a server named
+`server1.example.net` with the public address `203.0.113.10`, administered from
+the address `203.0.113.5`: put your own in their place.
+
+**Step 1. Prepare the server.** Set the DNS records of §2.1 first, if you want
+email or the database browser. Then sign in and bring the system up to date:
+
+```sh
+sudo dnf -y update
+sudo dnf -y install tmux
+sudo reboot
+```
+
+Sign in again and start a `tmux` session, so a dropped connection cannot stop
+the installer:
+
+```sh
+tmux new -s install
+```
+
+**Step 2. Install the engine.** Choose one of the two commands below. Both ask
+nothing and both can be run again safely.
+
+*Without options: the basic server.*
+
+```sh
+curl -fsSL https://repo.oxpanel.io/install.sh | sudo bash
+```
+
+| You get | You do not get |
+|---|---|
+| the engine (`oxpanel-daemon`, `oxpanel-ctl`, `oxpanel-update`) | email |
+| Nginx, with ports 80 and 443 opened in firewalld | the database browser |
+| MariaDB, reachable only from the server itself | login banning (fail2ban) |
+| PHP (PHP-FPM) | disk limits for customers |
+| Node.js 22 | DNS hosting |
+| the SELinux settings OxPanel needs | the panel |
+
+Nothing in the right column is lost: each part can be switched on later with one
+command (step 5 and "Switching on an optional feature later").
+
+*With options: choose the parts you want.* Options go after `bash -s --`. Add
+only the lines you need; each is independent of the others unless the table says
+otherwise.
+
+| Option | What it adds | What it needs |
+|---|---|---|
+| `--enable-epel` | allows the extra package source EPEL | nothing; required by the three options marked EPEL |
+| `--fail2ban` | bans addresses that guess SSH/SFTP (and mail) passwords | EPEL |
+| `--ignore-ip 203.0.113.5` | addresses login banning must never ban (yours) | `--fail2ban`; the address you are signed in from is added by itself |
+| `--quota` | disk limits for customers | homes on XFS or ext4; on XFS one reboot (step 4) |
+| `--public-ipv4 203.0.113.10` | the address the panel tells customers to point their domains at | nothing; it is never guessed |
+| `--mail` | mailboxes, forwarders, spam filter, webmail | EPEL; the DNS records of §2.1 |
+| `--mail-hostname server1.example.net` | the name mail servers and mail programs use for this server | `--mail`; the name must point here and be the address's reverse DNS name. Left out, the server's own full name is used |
+| `--db-browser` | phpMyAdmin for customers' databases, opened from the panel | EPEL |
+| `--db-browser-hostname db.server1.example.net` | the browser's own name | `--db-browser`; the name must point here. Left out, `db.` + the server's full name is used |
+| `--dns` with `--dns-nameservers`, `--dns-contact`, `--dns-ipv4` | this server as the name server of customers' domains | all four together (see the stage table below) |
+
+A complete example, with everything except DNS hosting:
+
+```sh
+curl -fsSL https://repo.oxpanel.io/install.sh | sudo bash -s -- \
+  --enable-epel --fail2ban --ignore-ip 203.0.113.5 \
+  --quota --public-ipv4 203.0.113.10 \
+  --mail --mail-hostname server1.example.net \
+  --db-browser --db-browser-hostname db.server1.example.net
+```
+
+`sudo bash /usr/share/oxpanel/install.sh --help` lists every option once the
+engine is installed.
+
+**Step 3. Read the last line.** The run takes a few minutes and ends with one
+line that says how it went:
+
+```
+RESULT: ok changes=31 warnings=0 reboot_required=no
+```
+
+- `RESULT: ok` means every step finished. The number after `changes=` is how many
+  things were set up; it differs from server to server.
+- `warnings=` above 0: scroll up and read the lines that start with `WARNING`.
+  A warning does not stop the installation (for example: the provider blocks
+  outgoing port 25, so mail cannot be sent to other servers yet).
+- `reboot_required=yes` appears with `--quota` on XFS: go to step 4.
+- A line starting with `ERROR` instead: the installer stopped there. Fix what it
+  names and run the same command again; finished steps are skipped.
+
+The whole run is also in `/var/log/oxpanel-install.log`.
+
+**Step 4. Finish disk limits (only with `--quota` on XFS).** XFS switches disk
+limits on only when the server starts, so one reboot is needed:
+
+```sh
+sudo reboot
+```
+
+Sign in again and let the installer finish that one part:
+
+```sh
+sudo bash /usr/share/oxpanel/install.sh --yes --only quota --quota
+```
+
+It ends with `RESULT: ok … reboot_required=no`. On ext4 there is no reboot and
+no step 4: the limits are on when step 2 ends.
+
+**Step 5. Add the panel (optional, now or any time later).** The panel is a
+separate package that you copy to the server as a file, for example into
+`/root`. Then:
+
+```sh
+sudo oxpanel-update --panel-rpm /root/oxpanel-panel-0.6.0-1.el9.x86_64.rpm
+```
+
+It ends by printing the panel's address, the administrator's name `admin` and a
+one-time password, then `RESULT: ok changes=5 warnings=0 reboot_required=no`.
+**The password is shown only on the screen, once**: copy it before closing the
+window. Open `https://server1.example.net:8443/`, sign in, choose a new password
+and set up two-factor authentication. ("Adding the panel later", below, shows
+the full output.)
+
+To install the engine and the panel in one go instead, copy the panel file to
+the server before step 2 and add `--panel-rpm /root/oxpanel-panel-0.6.0-1.el9.x86_64.rpm`
+to the options there.
+
+**Step 6. Check the server.**
+
+```sh
+cat /var/lib/oxpanel-installer/status     # result=ok, and what the last run did
+sudo oxpanel-ctl host info                # the engine answers; version, disk_quota=true with limits
+sudo oxpanel-ctl host reconcile           # drifts=0: the server matches the engine's records
+sudo oxpanel-update --check               # "the engine is up to date"
+```
+
+**Later.** Update with `sudo oxpanel-update` (§12). Switch on a part you left
+out with the installer and `--only` ("Switching on an optional feature later"),
+for example email on a server installed without it:
+
+```sh
+sudo bash /usr/share/oxpanel/install.sh --yes --only mail,firewall --mail --mail-hostname server1.example.net --enable-epel
+```
+
 #### From the OxPanel repository (the usual way, engine 0.5.1 and later)
 
 The OxPanel repository at `https://repo.oxpanel.io/` holds the signed engine
