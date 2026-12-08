@@ -193,6 +193,11 @@ if [ "$1" -eq 0 ] && /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/semodu
 
 %changelog
 * Tue Dec 08 2026 OxPanel contributors - 0.5.3-1
+- install.sh --check: is this server ready for the planned install? One
+  line per check ([✓] fine, [!] warning, [✗] problem, with what to do)
+  under System, Other software, Network, Names, Storage and Packages;
+  the last line is CHECK: ready / ready, N warnings / not ready (exit 1).
+  Changes nothing on the host. oxpanel-update --check is unchanged.
 - install.sh: a run that does not name --fail2ban (oxpanel-update, adding
   the panel or another part later) says that login banning set up earlier
   is running and left as it is; 0.5.2 said, wrongly, that it was not
