@@ -1,7 +1,7 @@
 Name:           oxpanel-daemon
-Version:        0.5.2
+Version:        0.5.3
 # A test build may set another release number (the acceptance rig builds
-# 0.5.2-2 to have something to update to): rpmbuild --define "oxpanel_release 2".
+# 0.5.3-2 to have something to update to): rpmbuild --define "oxpanel_release 2".
 Release:        %{?oxpanel_release}%{!?oxpanel_release:1}%{?dist}
 Summary:        OxPanel engine: tenants, Nginx sites, apps and databases over a local gRPC API
 License:        Apache-2.0
@@ -192,6 +192,14 @@ if [ "$1" -eq 0 ] && /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/semodu
 %{_datadir}/oxpanel/fail2ban/filter.d/oxpanel-webmail.conf
 
 %changelog
+* Tue Dec 08 2026 OxPanel contributors - 0.5.3-1
+- install.sh: a run that does not name --fail2ban (oxpanel-update, adding
+  the panel or another part later) says that login banning set up earlier
+  is running and left as it is; 0.5.2 said, wrongly, that it was not
+  requested. Nothing else in the installer's behaviour changes.
+- serde_json 1.0.157 (RUSTSEC-2026-0649, -0650, -0659).
+- Handbook: the installation step by step; adding the panel to a server
+  installed without it.
 * Mon Dec 07 2026 OxPanel contributors - 0.5.2-1
 - Database browser: Nginx now hands phpMyAdmin's js/messages.php to PHP
   (with index.php and url.php; every other PHP file of the package stays

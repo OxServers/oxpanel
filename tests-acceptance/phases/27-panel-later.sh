@@ -76,7 +76,7 @@ route "$ROUTE" > pl-add.log 2>&1; rc=$?
 echo "--- pl-add.log (password masked) ---"; masked pl-add.log; echo "------------------------------------"
 check "route $ROUTE ran clean (exit $rc, $(( $(date +%s) - start ))s), no warning" bash -c "test $rc = 0 && grep -q '^RESULT: ok changes=[1-9][0-9]* warnings=0 ' pl-add.log"
 check "the panel's signature and its engine requirement were checked first" bash -c "grep -q 'signature ok: $(basename "$PFILE")' pl-add.log && grep -q 'panel requirement met: oxpanel-daemon' pl-add.log"
-check "the engine was left as it was (0.5.2-1, the repository's newest)" bash -c "test \"\$(rpm -q --qf '%{VERSION}-%{RELEASE}' oxpanel-daemon)\" = 0.5.2-1.el9 && grep -q 'the engine is up to date (0.5.2-1.el9)' pl-add.log"
+check "the engine was left as it was (0.5.3-1, the repository's newest)" bash -c "test \"\$(rpm -q --qf '%{VERSION}-%{RELEASE}' oxpanel-daemon)\" = 0.5.3-1.el9 && grep -q 'the engine is up to date (0.5.3-1.el9)' pl-add.log"
 if [ "$ROUTE" = C ]; then
   check "C: read from a pipe, the rest done by the package's installer" bash -c "grep -q 'read from a pipe: unattended' pl-add.log && grep -q 'continuing with the installer of the new package' pl-add.log"
 fi

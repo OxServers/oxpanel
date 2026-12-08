@@ -14,6 +14,10 @@ STATES=$REPO_DIR/states
 # The installer trusts the test key only with these (and says so on every run).
 export OXPANEL_TEST_RELEASE_KEY_FILE=$REPO_DIR/test-key.asc
 TEST_KEYID="$(printf '%s' "${OXPANEL_TEST_RELEASE_KEY_FPR:-}" | tail -c 16 | tr '[:upper:]' '[:lower:]')"
+# The previous release in the test repository (OLD_REF, default v0.5.0):
+# OLD_VR its version-release (0.5.0-1.el9), OLD_V its version (0.5.0).
+OLD_VR="$(f=$(ls $REPO_DIR/old-release/oxpanel-daemon-[0-9]*.rpm 2>/dev/null | head -1); [ -n "$f" ] && rpm -qp --qf '%{VERSION}-%{RELEASE}' "$f" 2>/dev/null)"
+OLD_V="${OLD_VR%%-*}"
 
 repo_up() {
   local d=$REPO_DIR/tls

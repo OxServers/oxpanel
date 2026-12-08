@@ -142,14 +142,14 @@ case "$INSTALL" in
     [ "$rc" = 0 ] || fail "the one-line install exited $rc"
     ok "the one-line install from the repository ran clean ($(( $(date +%s) - start ))s)"
     check "it ran unattended, read from a pipe" grep -q 'read from a pipe: unattended' install-1.log
-    check "it checked the engine from the repository against the (test) key before installing" grep -q 'signature ok: oxpanel-daemon-0.5.2-1.el9.x86_64.rpm (key .*from the repository)' install-1.log
-    check "the newest stable version is installed (0.5.2-1; 0.5.2-2 is only in testing)" test "$(engine_v)" = 0.5.2-1.el9
-    check "the rest of the run was done by the installer of the package" bash -c 'grep -q "continuing with the installer of the new package" install-1.log && grep -q "^OxPanel installer .*from oxpanel-daemon-0.5.2-1.el9" install-1.log'
+    check "it checked the engine from the repository against the (test) key before installing" grep -q 'signature ok: oxpanel-daemon-0.5.3-1.el9.x86_64.rpm (key .*from the repository)' install-1.log
+    check "the newest stable version is installed (0.5.3-1; 0.5.3-2 is only in testing)" test "$(engine_v)" = 0.5.3-1.el9
+    check "the rest of the run was done by the installer of the package" bash -c 'grep -q "continuing with the installer of the new package" install-1.log && grep -q "^OxPanel installer .*from oxpanel-daemon-0.5.3-1.el9" install-1.log'
     check "every stage ran" bash -c 'for s in preflight nodejs engine selinux nginx mariadb php panel daemon panelweb firewall verify; do grep -q "^\[$s\]" install-1.log || { echo "stage $s missing"; exit 1; }; done'
     check "RESULT ok, no warning" grep -q '^RESULT: ok changes=[1-9][0-9]* warnings=0 ' install-1.log
     check "the repository file: not enabled for dnf, metadata and packages checked against the local key" bash -c "f=/etc/yum.repos.d/oxpanel.repo; grep -qx enabled=0 \$f && grep -qx gpgcheck=1 \$f && grep -qx repo_gpgcheck=1 \$f && grep -qx 'gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-oxpanel' \$f && grep -qxF 'baseurl=$REPO_URL/stable/el9/\$basearch/' \$f && grep -qx '# oxpanel-root=$REPO_URL' \$f && grep -qx '# oxpanel-channel=stable' \$f"
     check "the key file is the trusted key, written by the installer (not downloaded)" cmp /etc/pki/rpm-gpg/RPM-GPG-KEY-oxpanel repo/test-key.asc
-    check "dnf itself reads the repository with its checks (dnf --enablerepo=oxpanel)" bash -c 'dnf -q -y --enablerepo=oxpanel --showduplicates list available oxpanel-daemon 2>&1 | grep -q "0.5.0-1.el9"'
+    check "dnf itself reads the repository with its checks (dnf --enablerepo=oxpanel)" bash -c 'dnf -q -y --enablerepo=oxpanel --showduplicates list available oxpanel-daemon 2>&1 | grep -qF "$0"' "$OLD_VR"
     check "a plain dnf repolist does not use it (enabled=0)" bash -c '! dnf -q repolist | grep -q "^oxpanel "'
     check "dnf repolist --all shows it" bash -c 'dnf -q repolist --all | grep -q "^oxpanel "'
     info "installed package signature: RSAHEADER $(rpm -q --qf '%{RSAHEADER:pgpsig}' oxpanel-daemon) | SIGPGP $(rpm -q --qf '%{SIGPGP:pgpsig}' oxpanel-daemon)"
@@ -189,7 +189,7 @@ case "$INSTALL" in
     echo "--- install-1.log ---"; cat install-1.log; echo "---------------------"
     [ "$rc" = 0 ] || fail "the one-line install exited $rc"
     ok "the one-line install from the repository, engine only, ran clean ($(( $(date +%s) - start ))s)"
-    check "the newest stable engine is installed (0.5.2-1), checked against the (test) key first" bash -c "test \"\$(rpm -q --qf '%{VERSION}-%{RELEASE}' oxpanel-daemon)\" = 0.5.2-1.el9 && grep -q 'signature ok: oxpanel-daemon-0.5.2-1.el9.x86_64.rpm (key .*from the repository)' install-1.log"
+    check "the newest stable engine is installed (0.5.3-1), checked against the (test) key first" bash -c "test \"\$(rpm -q --qf '%{VERSION}-%{RELEASE}' oxpanel-daemon)\" = 0.5.3-1.el9 && grep -q 'signature ok: oxpanel-daemon-0.5.3-1.el9.x86_64.rpm (key .*from the repository)' install-1.log"
     check "every stage ran, email and login banning included" bash -c 'for s in preflight nodejs engine selinux nginx mariadb php panel daemon dns mail db-browser panelweb firewall fail2ban quota verify; do grep -q "^\[$s\]" install-1.log || { echo "stage $s missing"; exit 1; }; done'
     check "the run reports success" grep -q '^RESULT: ok changes=[1-9]' install-1.log
     check "no panel: none requested, none installed, no panelapi account, no panel server block" bash -c '! rpm -q oxpanel-panel >/dev/null 2>&1 && ! getent passwd panelapi >/dev/null && test ! -e /etc/nginx/conf.d/00-oxpanel-panel.conf && grep -q "no panel requested" install-1.log && grep -q "no panel installed" install-1.log'
@@ -198,12 +198,12 @@ case "$INSTALL" in
     check "the summary says how to update" grep -q "^Updates come from $REPO_URL (channel stable): sudo oxpanel-update" install-1.log
     # A part added later: the database browser, with the package's installer.
     DBBF=(--yes --only db-browser --db-browser --db-browser-hostname db.oxacc.test --enable-epel)
-    check "the installer came with the package, at /usr/share/oxpanel/install.sh" bash -c 'test -r /usr/share/oxpanel/install.sh && rpm -qf /usr/share/oxpanel/install.sh | grep -q ^oxpanel-daemon-0.5.2'
+    check "the installer came with the package, at /usr/share/oxpanel/install.sh" bash -c 'test -r /usr/share/oxpanel/install.sh && rpm -qf /usr/share/oxpanel/install.sh | grep -q ^oxpanel-daemon-0.5.3'
     info "sudo bash /usr/share/oxpanel/install.sh ${DBBF[*]}"
     bash /usr/share/oxpanel/install.sh "${DBBF[@]}" > dbb-1.log 2>&1; rc=$?
     echo "--- dbb-1.log ---"; cat dbb-1.log; echo "-----------------"
     check "the database browser added later with the package's installer: --only db-browser ran clean (exit $rc)" bash -c "test $rc = 0 && grep -q '^RESULT: ok changes=[1-9][0-9]* warnings=0 ' dbb-1.log"
-    check "only that stage ran (after the preflight), from the package" bash -c "test \"\$(grep -c '^\[' dbb-1.log)\" = 2 && grep -q '^\[preflight\]' dbb-1.log && grep -q '^\[db-browser\]' dbb-1.log && grep -q '^OxPanel installer 0.5.2 .*from oxpanel-daemon-0.5.2-1.el9' dbb-1.log"
+    check "only that stage ran (after the preflight), from the package" bash -c "test \"\$(grep -c '^\[' dbb-1.log)\" = 2 && grep -q '^\[preflight\]' dbb-1.log && grep -q '^\[db-browser\]' dbb-1.log && grep -q '^OxPanel installer 0.5.3 .*from oxpanel-daemon-0.5.3-1.el9' dbb-1.log"
     check "the database browser is on, waiting for its certificate" bash -c 'rpm -q phpMyAdmin >/dev/null && oxpanel-ctl db-browser status | grep -q "^db_browser=true .*host_name=db.oxacc.test" && systemctl -q is-active oxpanel-db-browser'
     check "email is still on" bash -c 'oxpanel-ctl mail host | grep -q "^enabled=true host_name=mail.oxacc.test "'
     bash /usr/share/oxpanel/install.sh "${DBBF[@]}" > dbb-2.log 2>&1; rc=$?
@@ -215,10 +215,12 @@ case "$INSTALL" in
     check "and it reports login banning (set up at install) as running, not as missing" bash -c "grep -q 'set up earlier and left as it is: fail2ban is running' install-2.log && ! grep -q 'limited only by sshd.s own penalties' install-2.log && fail2ban-client status sshd >/dev/null"
     ;;
   repo-upgrade)
-    # The previous release (OLD_REF, 0.5.0) installed the way it was: from its
-    # signed bundle with its own install.sh (OLD_FROM=bundle), or by that
-    # install.sh from a repository (--repo-url, OLD_FROM=repo; never tried
-    # before 0.5.1). Phase 13 switches it to the repository and updates it.
+    # The previous release (OLD_REF, default 0.5.0) installed the way it was:
+    # from its signed bundle with its own install.sh (OLD_FROM=bundle), or by
+    # that install.sh from a repository (OLD_FROM=repo: 0.5.0's --repo-url
+    # names the package folder, never tried before 0.5.1; from 0.5.1 on it
+    # names the repository's root). Phase 13 switches it to the repository
+    # (or, from 0.5.1 on, updates it there).
     source phases/repo-lib.sh
     check "install firewalld and start it (a host that has a firewall)" bash -c 'dnf -y -q install firewalld && systemctl enable --now firewalld'
     if [ "${OLD_FROM:-bundle}" = repo ]; then
@@ -226,15 +228,19 @@ case "$INSTALL" in
       repo_serve v1
       rm -rf oldinst; mkdir oldinst
       check "download the old release's install.sh and key from the repository" bash -c "cd oldinst && curl -fsSLO $REPO_URL/install.sh && curl -fsSLO $REPO_URL/RPM-GPG-KEY-oxpanel"
-      check "it is the old installer" grep -q '^INSTALLER_VERSION="0.5.0"' oldinst/install.sh
-      bash oldinst/install.sh --yes --repo-url "$REPO_URL/stable/el9/x86_64/" > install-1.log 2>&1; rc=$?
+      check "it is the old installer ($OLD_V)" grep -qx "INSTALLER_VERSION=\"$OLD_V\"" oldinst/install.sh
+      if [ "$OLD_V" = 0.5.0 ]; then
+        bash oldinst/install.sh --yes --repo-url "$REPO_URL/stable/el9/x86_64/" > install-1.log 2>&1; rc=$?
+      else
+        bash oldinst/install.sh --yes --repo-url "$REPO_URL" > install-1.log 2>&1; rc=$?
+      fi
     else
       check "the old release bundle is signed" test -s repo/old-release/SHA256SUMS.asc
       bash repo/old-release/install.sh --yes > install-1.log 2>&1; rc=$?
     fi
     echo "--- install-1.log ---"; tail -40 install-1.log; echo "---------------------"
     [ "$rc" = 0 ] || fail "the old installer exited $rc"
-    check "the old engine is installed (0.5.0)" bash -c "rpm -q --qf '%{VERSION}' oxpanel-daemon | grep -qx 0.5.0"
+    check "the old engine is installed ($OLD_VR)" test "$(engine_v)" = "$OLD_VR"
     check "the old installer reports success" grep -q '^RESULT: ok' install-1.log
     info "old install from: ${OLD_FROM:-bundle}; repository file: $(tr '\n' ' ' < /etc/yum.repos.d/oxpanel.repo 2>/dev/null || echo none)"
     ;;
@@ -245,7 +251,7 @@ case "$INSTALL" in
     check "enable the Node.js 22 module stream" dnf -y -q module enable nodejs:22
     check "dnf install of the old RPM" dnf -y -q install "./$OLD"
     check "enable and start services" systemctl enable --now nginx oxpanel-daemon
-    check "the old engine is what is installed (0.2.x, 0.3.0-0.3.2 with email, 0.4.x, 0.5.0 or 0.5.1)" bash -c "rpm -q --qf '%{VERSION}' oxpanel-daemon | grep -Eq '^0\.(2\.|3\.[0-2]$|4\.|5\.[01]$)'"
+    check "the old engine is what is installed (0.2.x, 0.3.0-0.3.2 with email, 0.4.x, 0.5.0 to 0.5.2)" bash -c "rpm -q --qf '%{VERSION}' oxpanel-daemon | grep -Eq '^0\.(2\.|3\.[0-2]$|4\.|5\.[0-2]$)'"
     info "old version: $(oxpanel-daemon --version)"
     ;;
   git)
