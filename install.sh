@@ -1524,7 +1524,16 @@ ssh_ports() {
 }
 
 stage_fail2ban() {
-  if [ "$OPT_FAIL2BAN" != yes ]; then note "not requested (--fail2ban): SSH/SFTP password guessing is limited only by sshd's own penalties"; return 0; fi
+  if [ "$OPT_FAIL2BAN" != yes ]; then
+    # A run that does not mention it (oxpanel-update, a later run for another
+    # part) leaves login banning set up earlier exactly as it is, and says so.
+    if [ -e "$JAIL_FILE" ] && unit_active fail2ban; then
+      note "set up earlier and left as it is: fail2ban is running with $JAIL_FILE (--fail2ban rewrites its jails)"
+    else
+      note "not requested (--fail2ban): SSH/SFTP password guessing is limited only by sshd's own penalties"
+    fi
+    return 0
+  fi
   local tmpl=/usr/share/oxpanel/fail2ban/oxpanel-sshd.local want action pkgs ips sess addr
   [ -r "$tmpl" ] || die "$tmpl is missing (engine package not installed?)"
   if ! installed fail2ban-server; then

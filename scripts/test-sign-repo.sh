@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # TEST ONLY. Prepares everything the repository gates of the acceptance rig
-# (INSTALL=repo, INSTALL=repo-upgrade) serve to the VM, signed with throwaway
+# (INSTALL=repo, repo-upgrade, repo-panel-later) serve to the VM, signed with throwaway
 # keys exactly as a real release is signed with the release key: make sign
 # (sign-dist.sh), make repo (make-repo.sh, in podman), make sign-repo
 # (sign-repo.sh), each with the test override. Never used for a real release.
@@ -17,7 +17,7 @@
 #   dist/acceptance-release/       the release under test (0.5.2-1), unsigned
 #   dist/acceptance-next/*.rpm     the same version as release 2 (0.5.2-2): "a new version arrives"
 #   dist/old-rpms/                 the previous release's RPM and install.sh (OLD_REF, default v0.5.0)
-#   dist/acceptance-panels/        optional: old.rpm and new.rpm, panel packages (copied, then signed here)
+#   dist/acceptance-panels/        optional: old.rpm and/or new.rpm, panel packages (copied, then signed here)
 # Output: dist/acceptance-repo/
 #   states/v1        stable: the old release only (its own install.sh)
 #   states/v2        stable: old + 0.5.2-1; testing: 0.5.2-2
@@ -26,7 +26,8 @@
 #   states/bad-unsigned        v2 with 0.5.2-1 replaced by its unsigned build, re-indexed, metadata signed by the test key
 #   states/bad-otherkey-rpm    v2 with 0.5.2-1 signed by the other key instead, re-indexed, metadata signed by the test key
 #   old-release/     the old release as a signed bundle (INSTALL=repo-upgrade installs it first)
-#   panels/          the panel packages signed (panel-old, panel-new), and a test
+#   panels/          the panel packages signed (old/, new/), the new one unsigned
+#                    (unsigned/) and signed by the other key (otherkey/), and a test
 #                    "panel" 99.0.0 that needs oxpanel-daemon >= 99 (must be refused)
 #   test-key.asc     the test key's public half; the last line on stdout is its fingerprint
 set -euo pipefail
@@ -113,13 +114,22 @@ cp -a "$OUT/states/v2" "$OUT/states/bad-otherkey-rpm"
 add_and_index "$OUT/states/bad-otherkey-rpm" "$T/engine-other.rpm" "$(basename "$ENGINE")"
 
 # Panels, from files: signed like a bundle's panel (make sign signs every oxpanel-*.rpm).
-if [ -f "$PANELS/old.rpm" ] && [ -f "$PANELS/new.rpm" ]; then
-  mkdir -p "$T/p-old" "$T/p-new"
-  cp "$PANELS/old.rpm" "$T/p-old/$(rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm' "$PANELS/old.rpm")"
-  cp "$PANELS/new.rpm" "$T/p-new/$(rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm' "$PANELS/new.rpm")"
-  for d in p-old p-new; do (cd "$T/$d" && sha256sum -- * >SHA256SUMS); test_sign env OXPANEL_RELEASE_DIR="$T/$d" ./scripts/sign-dist.sh >&2; done
-  mkdir -p "$OUT/panels/old" "$OUT/panels/new"
-  cp "$T"/p-old/oxpanel-panel-*.rpm "$OUT/panels/old/"; cp "$T"/p-new/oxpanel-panel-*.rpm "$OUT/panels/new/"
+# Each of old.rpm and new.rpm that is there (INSTALL=repo-panel-later: new.rpm only).
+pname() { rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm' "$1"; }
+for k in old new; do
+  [ -f "$PANELS/$k.rpm" ] || continue
+  mkdir -p "$T/p-$k"
+  cp "$PANELS/$k.rpm" "$T/p-$k/$(pname "$PANELS/$k.rpm")"
+  (cd "$T/p-$k" && sha256sum -- * >SHA256SUMS); test_sign env OXPANEL_RELEASE_DIR="$T/p-$k" ./scripts/sign-dist.sh >&2
+  mkdir -p "$OUT/panels/$k"; cp "$T/p-$k"/oxpanel-panel-*.rpm "$OUT/panels/$k/"
+done
+# The new panel as it must be refused: unsigned (the build as it came), and
+# signed by the other key.
+if [ -f "$PANELS/new.rpm" ]; then
+  mkdir -p "$OUT/panels/unsigned" "$OUT/panels/otherkey"
+  cp "$PANELS/new.rpm" "$OUT/panels/unsigned/$(pname "$PANELS/new.rpm")"
+  cp "$PANELS/new.rpm" "$OUT/panels/otherkey/$(pname "$PANELS/new.rpm")"
+  rpmsign --define "_gpg_name $OTHER" --define "_gpg_path $GNUPGHOME" --addsign "$OUT"/panels/otherkey/*.rpm >/dev/null
 fi
 DEV ./scripts/build-fake-rpm.sh oxpanel-panel 99.0.0 1 "$OUT/panels/too-new" "oxpanel-daemon >= 99" >&2
 rpmsign --define "_gpg_name $FPR" --define "_gpg_path $GNUPGHOME" --addsign "$OUT"/panels/too-new/*.rpm >/dev/null

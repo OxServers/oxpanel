@@ -1017,6 +1017,15 @@
   sh tests-acceptance/phases/13-repo-update.sh oxpanel-update --to 0.5.2-1 goes back
   sh tests-acceptance/phases/13-repo-update.sh the switch ran clean
   sh tests-acceptance/phases/13-repo-update.sh a second oxpanel-update changes nothing
+  sh tests-acceptance/phases/27-panel-later.sh an unsigned panel is refused, saying so
+  sh tests-acceptance/phases/27-panel-later.sh a panel signed by another key is refused, saying so
+  sh tests-acceptance/phases/27-panel-later.sh nothing changed: packages, keys, repository files, units, firewall, dnf history
+  sh tests-acceptance/phases/27-panel-later.sh the panelapi account exists, in group oxpanel, without a login shell
+  sh tests-acceptance/phases/27-panel-later.sh oxpanel-panel-setup enable ran: port mode on 8443, named after the mail host
+  sh tests-acceptance/phases/27-panel-later.sh firewalld opened 8443/tcp (permanent and now)
+  sh tests-acceptance/phases/27-panel-later.sh it printed the first administrator and a one-time password
+  sh tests-acceptance/phases/27-panel-later.sh login banning set up at install is reported as running, not as missing
+  sh tests-acceptance/phases/10-install.sh only that stage ran (after the preflight), from the package
 [Operations] Release and installer
   sh tests-acceptance/phases/17-installer-options.sh an unknown stage in --only is refused (a typo never runs nothing quietly)
   sh tests-acceptance/phases/17-installer-options.sh --only dns,firewall (the handbook's command) opens 53 for it

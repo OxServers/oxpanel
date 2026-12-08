@@ -166,6 +166,54 @@ case "$INSTALL" in
     tail -5 install-2.log
     check "a second run (the package's installer) changes nothing" bash -c "test $rc = 0 && grep -q '^RESULT: ok changes=0 ' install-2.log"
     ;;
+  repo-panel-later)
+    # An engine-only server from the signed repository, with what the rig can
+    # switch on at install: email and login banning (no panel). The database
+    # browser is then added the way the handbook says for a part added later,
+    # with the installer that came with the package (/usr/share/oxpanel/install.sh);
+    # phase 27 adds the panel.
+    source phases/repo-lib.sh
+    check "the test repository is served" repo_up
+    repo_serve v2
+    check "install firewalld and start it (a host that has a firewall)" bash -c 'dnf -y -q install firewalld && systemctl enable --now firewalld'
+    # No run may reach a real certificate authority or send mail out: the
+    # engine's ACME client points at nothing and its port-25 probe is off,
+    # before the engine first starts (a drop-in of the test host).
+    mkdir -p /etc/systemd/system/oxpanel-daemon.service.d
+    printf '[Service]\nEnvironment=OXPANEL_MAIL_PORT25_CHECK=off\nEnvironment=OXPANEL_ACME_DIRECTORY_URL=https://127.0.0.1:9/directory\n' \
+      > /etc/systemd/system/oxpanel-daemon.service.d/50-acceptance-offline.conf
+    FIRST=(--yes --fail2ban --enable-epel --mail --mail-hostname mail.oxacc.test --no-mail-antivirus)
+    start=$(date +%s)
+    info "curl -fsSL $REPO_URL/install.sh | sudo bash -s -- ${FIRST[*]}"
+    one_liner "${FIRST[@]}" > install-1.log 2>&1; rc=$?
+    echo "--- install-1.log ---"; cat install-1.log; echo "---------------------"
+    [ "$rc" = 0 ] || fail "the one-line install exited $rc"
+    ok "the one-line install from the repository, engine only, ran clean ($(( $(date +%s) - start ))s)"
+    check "the newest stable engine is installed (0.5.2-1), checked against the (test) key first" bash -c "test \"\$(rpm -q --qf '%{VERSION}-%{RELEASE}' oxpanel-daemon)\" = 0.5.2-1.el9 && grep -q 'signature ok: oxpanel-daemon-0.5.2-1.el9.x86_64.rpm (key .*from the repository)' install-1.log"
+    check "every stage ran, email and login banning included" bash -c 'for s in preflight nodejs engine selinux nginx mariadb php panel daemon dns mail db-browser panelweb firewall fail2ban quota verify; do grep -q "^\[$s\]" install-1.log || { echo "stage $s missing"; exit 1; }; done'
+    check "the run reports success" grep -q '^RESULT: ok changes=[1-9]' install-1.log
+    check "no panel: none requested, none installed, no panelapi account, no panel server block" bash -c '! rpm -q oxpanel-panel >/dev/null 2>&1 && ! getent passwd panelapi >/dev/null && test ! -e /etc/nginx/conf.d/00-oxpanel-panel.conf && grep -q "no panel requested" install-1.log && grep -q "no panel installed" install-1.log'
+    check "email is on (the engine reports it)" bash -c 'oxpanel-ctl mail host | grep -q "^enabled=true host_name=mail.oxacc.test "'
+    check "login banning is on (the sshd jail runs)" fail2ban-client status sshd
+    check "the summary says how to update" grep -q "^Updates come from $REPO_URL (channel stable): sudo oxpanel-update" install-1.log
+    # A part added later: the database browser, with the package's installer.
+    DBBF=(--yes --only db-browser --db-browser --db-browser-hostname db.oxacc.test --enable-epel)
+    check "the installer came with the package, at /usr/share/oxpanel/install.sh" bash -c 'test -r /usr/share/oxpanel/install.sh && rpm -qf /usr/share/oxpanel/install.sh | grep -q ^oxpanel-daemon-0.5.2'
+    info "sudo bash /usr/share/oxpanel/install.sh ${DBBF[*]}"
+    bash /usr/share/oxpanel/install.sh "${DBBF[@]}" > dbb-1.log 2>&1; rc=$?
+    echo "--- dbb-1.log ---"; cat dbb-1.log; echo "-----------------"
+    check "the database browser added later with the package's installer: --only db-browser ran clean (exit $rc)" bash -c "test $rc = 0 && grep -q '^RESULT: ok changes=[1-9][0-9]* warnings=0 ' dbb-1.log"
+    check "only that stage ran (after the preflight), from the package" bash -c "test \"\$(grep -c '^\[' dbb-1.log)\" = 2 && grep -q '^\[preflight\]' dbb-1.log && grep -q '^\[db-browser\]' dbb-1.log && grep -q '^OxPanel installer 0.5.2 .*from oxpanel-daemon-0.5.2-1.el9' dbb-1.log"
+    check "the database browser is on, waiting for its certificate" bash -c 'rpm -q phpMyAdmin >/dev/null && oxpanel-ctl db-browser status | grep -q "^db_browser=true .*host_name=db.oxacc.test" && systemctl -q is-active oxpanel-db-browser'
+    check "email is still on" bash -c 'oxpanel-ctl mail host | grep -q "^enabled=true host_name=mail.oxacc.test "'
+    bash /usr/share/oxpanel/install.sh "${DBBF[@]}" > dbb-2.log 2>&1; rc=$?
+    check "the same command again changes nothing" bash -c "test $rc = 0 && grep -q '^RESULT: ok changes=0 ' dbb-2.log"
+    # A full run of the package's installer that names no part keeps them all.
+    bash /usr/share/oxpanel/install.sh --yes > install-2.log 2>&1; rc=$?
+    tail -8 install-2.log
+    check "a full second run (the package's installer, --yes) changes nothing and keeps email and the database browser" bash -c "test $rc = 0 && grep -q '^RESULT: ok changes=0 ' install-2.log && grep -q 'decisions: .*mail=yes db_browser=yes' install-2.log"
+    check "and it reports login banning (set up at install) as running, not as missing" bash -c "grep -q 'set up earlier and left as it is: fail2ban is running' install-2.log && ! grep -q 'limited only by sshd.s own penalties' install-2.log && fail2ban-client status sshd >/dev/null"
+    ;;
   repo-upgrade)
     # The previous release (OLD_REF, 0.5.0) installed the way it was: from its
     # signed bundle with its own install.sh (OLD_FROM=bundle), or by that
@@ -237,7 +285,7 @@ check "DNS tools for the checks (dig, delv, dnssec-dsfromkey)" dnf -y -q install
 if [ "$INSTALL" = upgrade ]; then
   info "MariaDB comes with the upgrade (phase 12)"
 else
-  if [ "$INSTALL" != installer ] && [ "$INSTALL" != product ] && [ "$INSTALL" != repo ] && [ "$INSTALL" != repo-upgrade ]; then
+  if [ "$INSTALL" != installer ] && [ "$INSTALL" != product ] && [ "$INSTALL" != repo ] && [ "$INSTALL" != repo-upgrade ] && [ "$INSTALL" != repo-panel-later ]; then
     handbook_block "### 3.5 " > install-mariadb.sh
     [ -s install-mariadb.sh ] || fail "could not extract the §3.5 MariaDB block from HANDBOOK.md"
     if ! bash -e install-mariadb.sh > install-mariadb.log 2>&1; then tail -30 install-mariadb.log; fail "handbook §3.5 MariaDB block failed"; fi

@@ -141,7 +141,7 @@ run_remote() { # <label> <timeout> <remote command>
   if [ "$status" != OK ]; then echo "----- $label (last 25 lines) -----"; tail -25 "$OUT/phases/$label.log"; echo "-----"; fi
   [ "$status" = OK ]
 }
-phase_env() { remote_env INSTALL GIT_URL GIT_REF SOAK_N CONTINUE OXPANEL_TEST_RELEASE_KEY_FPR OLD_FROM; }
+phase_env() { remote_env INSTALL GIT_URL GIT_REF SOAK_N CONTINUE OXPANEL_TEST_RELEASE_KEY_FPR OLD_FROM PANEL_LATER_ROUTE; }
 run_phase() { # <NN> → script name
   local n="$1" script rc=0
   case "$n" in
@@ -172,6 +172,8 @@ run_phase() { # <NN> → script name
           if vm_wait_ssh 300; then run_remote 15-quota-post "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/15-quota-post.sh" || rc=$?
           else P_NUM+=(15); P_NAME+=(quota-post); P_STATUS+=(NO-SSH); P_SECS+=(300); P_OK+=(0); P_FAIL+=("VM did not come back after reboot"); rc=1; fi
         fi;;
+    # The panel added later to an engine-only server from the repository (INSTALL=repo-panel-later).
+    27) run_remote 27-panel-later "$INSTALL_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/27-panel-later.sh" || rc=$?;;
     25) run_remote 25-product "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/25-product.sh" || rc=$?;;
     20) run_remote 20-integration "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/20-integration.sh" || rc=$?;;
     22) run_remote 22-tier1-web "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/22-tier1-web.sh" || rc=$?;;
@@ -216,7 +218,7 @@ report() {
     echo
     echo "| | |"; echo "|---|---|"
     echo "| Started | $STARTED |"; echo "| Duration | ${total}s |"
-    echo "| Install mode | \`$INSTALL\`$([ "$INSTALL" = git ] && echo " (${GIT_URL:-https://github.com/OxServers/oxpanel.git} @ ${GIT_REF:-main, handbook verbatim})") |"
+    echo "| Install mode | \`$INSTALL\`$([ "$INSTALL" = git ] && echo " (${GIT_URL:-https://github.com/OxServers/oxpanel.git} @ ${GIT_REF:-main, handbook verbatim})")$([ "$INSTALL" = repo-panel-later ] && echo " (route ${PANEL_LATER_ROUTE:-A} first)") |"
     if [ -n "$OXPANEL_TEST_RELEASE_KEY_FPR" ]; then echo "| Release signed by | throwaway test key \`$OXPANEL_TEST_RELEASE_KEY_FPR\` (not the release key) |"; fi
     echo "| Tested | $TESTED_COMMIT |"
     echo "| Host | $([ -n "$TARGET" ] && echo "TARGET $TARGET" || echo "$VM_DESC") |"
@@ -287,7 +289,7 @@ if { [ "$INSTALL" = installer ] || [ "$INSTALL" = upgrade ]; } && [ -d "$WORK/di
   vm_ssh 'mkdir -p /root/acc/signing-cases'
   vm_scp "$WORK"/dist/signing-cases/. /root/acc/signing-cases/
 fi
-if [ "$INSTALL" = repo ] || [ "$INSTALL" = repo-upgrade ]; then
+if [ "$INSTALL" = repo ] || [ "$INSTALL" = repo-upgrade ] || [ "$INSTALL" = repo-panel-later ]; then
   [ -d "$WORK/dist/acceptance-repo/states/v2" ] || die "no dist/acceptance-repo (scripts/test-sign-repo.sh makes it)"
   vm_ssh 'mkdir -p /root/acc/repo'
   vm_scp "$WORK"/dist/acceptance-repo/. /root/acc/repo/

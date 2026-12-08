@@ -23,6 +23,7 @@ Engine (this repository):
 | Product | `INSTALL=product VM_MEM=4096 PANEL_RPM=<panel RPM> make acceptance` | engine and panel installed by `install.sh`, the product driven through the panel's HTTPS API (phase 25) |
 | Repository tools | `make test-repo-tools` | `make sign`, `make repo`, `make sign-repo` with throwaway keys: refusals, channels, pruning, dnf reading the result |
 | Repository | `INSTALL=repo VM_MEM=4096 PANEL_RPM=<new panel> OLD_PANEL_RPM=<previous panel> make acceptance` | refusals of a bad repository, the one-line install with a panel from a file, `oxpanel-update` (engine, then panel), rollback |
+| The panel added later | `INSTALL=repo-panel-later VM_MEM=4096 PANEL_RPM=<panel RPM> make acceptance` (and `PANEL_LATER_ROUTE=B`, `C`) | an engine-only server from the repository (email, fail2ban, the database browser added later with `/usr/share/oxpanel/install.sh --only db-browser`), then the panel added by `oxpanel-update --panel-rpm` (B: the package's `install.sh`, C: the hosted installer with `--update`); unsigned and other-key panels refused; the administrator signs in; repeats change nothing |
 | Switch to the repository | `INSTALL=repo-upgrade OLD_REF=<previous tag> make acceptance` (and `OLD_FROM=repo`) | a server of the previous release moved to the repository and updated |
 
 Each acceptance run writes `dist/acceptance/<UTC time>/report.md` (phases,
