@@ -215,7 +215,9 @@ def off_states(admin):
 
     # The commands the "how to switch it on" cards show (the panel's
     # feature-off/logic.ts), with this host's values. Each must be a command the
-    # installer accepts: run with --check (preflight only, nothing changes).
+    # installer accepts: run with --check (nothing changes). Accepted = the
+    # installer parsed it and reported on the server (a CHECK line, no ERROR);
+    # whether the server is ready (names in public DNS) is not this test's matter.
     # The DNS card's command is run for real in drive.py's DNS step.
     cards = {
         "email (with login banning on)": ["--only", "mail,firewall,fail2ban", "--mail", "--mail-hostname", "mail.oxacc.test",
@@ -227,7 +229,9 @@ def off_states(admin):
     }
     for what, args in cards.items():
         p = D.sh("bash", "/root/acc/release/install.sh", "--yes", "--check", *args, timeout=300)
-        D.check(p.returncode == 0, f"the {what} card's command is accepted by the installer (install.sh --check {' '.join(args)})",
+        out = p.stdout + p.stderr
+        D.check(p.returncode in (0, 1) and "\nCHECK: " in out and "ERROR:" not in out,
+                f"the {what} card's command is accepted by the installer (install.sh --check {' '.join(args)})",
                 (p.stdout + p.stderr)[-1200:])
     p = D.sh("bash", "/root/acc/release/install.sh", "--yes", "--check", "--only", "dns,nosuchstage", timeout=120)
     D.check(p.returncode != 0 and "nosuchstage" in (p.stdout + p.stderr),

@@ -988,6 +988,20 @@
 [Operations] Packaging
   sh tests-acceptance/phases/10-install.sh rpm -V is clean
   sh tests-acceptance/phases/10-install.sh socket is root:oxpanel 0660
+[Operations] Server check before installing
+  sh tests-acceptance/phases/10-install.sh --check with every option: ready
+  sh tests-acceptance/phases/10-install.sh it reports under every heading
+  sh tests-acceptance/phases/10-install.sh names only in /etc/hosts are a warning that says so
+  sh tests-acceptance/phases/10-install.sh nothing was installed or changed by --check with every option
+  sh tests-acceptance/phases/10-install.sh not ready (exit
+  sh tests-acceptance/phases/10-install.sh [XX] Apache httpd running (the installer stops), with what to do
+  sh tests-acceptance/phases/10-install.sh [XX] port 25 held by another program (with --mail)
+  sh tests-acceptance/phases/10-install.sh [XX] the database browser's name does not resolve
+  sh tests-acceptance/phases/10-install.sh [!!] SELinux permissive
+  sh tests-acceptance/phases/10-install.sh [!!] outbound port 25 blocked
+  sh tests-acceptance/phases/10-install.sh plain ASCII marks without a UTF-8 locale
+  sh tests-acceptance/phases/10-install.sh nothing was installed or changed by the failing --check
+
 [Operations] Package signatures
   sh tests-acceptance/phases/09-signatures.sh install.sh --check accepts the signed release
   sh tests-acceptance/phases/09-signatures.sh refused without --allow-unsigned

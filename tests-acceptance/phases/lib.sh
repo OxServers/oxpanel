@@ -1,6 +1,12 @@
 # Shared helpers for acceptance phases. Sourced on the VM; runs as root.
 set -uo pipefail
 PHASE_FAILED=0
+# install.sh --check connects out to see whether certificates and mail could
+# work. The test host never asks the real certificate authority (its address
+# is replaced by the AlmaLinux mirror list, which dnf reaches anyway) and never
+# opens port 25 of another host (unless a phase says otherwise).
+export OXPANEL_CHECK_HTTPS_URL="${OXPANEL_CHECK_HTTPS_URL:-https://mirrors.almalinux.org/mirrorlist/9/baseos}"
+export OXPANEL_MAIL_PORT25_CHECK="${OXPANEL_MAIL_PORT25_CHECK:-off}"
 ok()   { echo "ok   - $*"; }
 info() { echo "info - $*"; }
 fail() { echo "FAIL: $*" >&2; PHASE_FAILED=1; if [ "${CONTINUE:-0}" != 1 ]; then exit 1; fi; }

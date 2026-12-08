@@ -139,7 +139,16 @@ General
   --answers FILE        answers file: one key=value per line, keys are the
                         option names below without "--" (fail2ban=yes, epel=yes,
                         quota=yes, reboot=no, ignore_ip=203.0.113.5, ...)
-  --check               preflight checks only; changes nothing
+  --check               is this server ready? Changes nothing. Give it the options of
+                        the install you plan (--check --mail --mail-hostname ... ):
+                        it checks the system, other software already on the server,
+                        the connections out, the names in public DNS, the storage
+                        and the packages, one line each: [✓] fine, [!] a warning
+                        (the install can go on), [✗] a problem (the install would
+                        stop, or the feature would not work), with what to do.
+                        Last line: CHECK: ready | ready, N warnings | not ready: ...
+                        (exit 1 when there is a problem). With --update: only say
+                        what the update would change
   --only STAGE[,STAGE]  run only these stages (after preflight), in the usual order; stages:
                         nodejs engine selinux nginx mariadb php panel daemon dns
                         mail db-browser
@@ -495,6 +504,22 @@ stage() { # <name> <title> <function>
 }
 
 # ------------------------------------------------------------------ stage: preflight
+# Facts about the host that both the preflight and --check use, so the two
+# never disagree.
+selinux_mode() { if command -v getenforce >/dev/null; then getenforce; else echo Disabled; fi; }
+free_mb_var() { df -Pm /var | awk 'NR==2{print $4}'; }
+# Apache httpd installed and enabled or running.
+httpd_conflict() { installed httpd && { unit_active httpd || unit_enabled httpd; }; }
+# Listeners on port 80 other than nginx (one line each, as ss prints them).
+port80_foreign() { ss -H -ltnp 'sport = :80' 2>/dev/null | grep -v 'users:(("nginx"' || true; }
+# Nginx files outside OxPanel's that make a default server on 80 or 443: only
+# such a server clashes with the engine's catch-all (one on the panel's 8443
+# does not).
+nginx_foreign_default_server() {
+  [ -d /etc/nginx ] || return 0
+  grep -rlE '^[^#]*listen[[:space:]]+([^;[:space:]]*:)?(80|443)([[:space:]][^;]*)?[[:space:]]default_server' /etc/nginx --include='*.conf' 2>/dev/null | grep -v '/oxpanel\.d/\|00-oxpanel\.conf' || true
+}
+
 preflight() {
   local id ver arch mode free_mb listener
   [ "$(id -u)" -eq 0 ] || die "run as root (sudo ./install.sh)"
@@ -509,34 +534,30 @@ preflight() {
   arch="$(uname -m)"
   [ "$arch" = x86_64 ] || die "architecture $arch is not supported (x86_64 only)"
   say "      OS $(os_field PRETTY_NAME), $arch"
-  if command -v getenforce >/dev/null; then mode="$(getenforce)"; else mode=Disabled; fi
+  mode="$(selinux_mode)"
   case "$mode" in
     Enforcing) say "      SELinux: Enforcing";;
     Permissive) warn "SELinux is Permissive: OxPanel works, but nothing is enforced; the supported setting is Enforcing";;
     *) warn "SELinux is $mode: OxPanel works, but nothing is confined; the supported setting is Enforcing";;
   esac
-  free_mb="$(df -Pm /var | awk 'NR==2{print $4}')"
+  free_mb="$(free_mb_var)"
   if [ "${free_mb:-0}" -lt "$MIN_FREE_MB" ]; then die "only ${free_mb} MB free on /var; at least ${MIN_FREE_MB} MB needed"; fi
   say "      free space on /var: ${free_mb} MB"
   [ -d /run/systemd/system ] || die "systemd is not running as PID 1"
 
   # Conflicting web servers.
-  if installed httpd && { unit_active httpd || unit_enabled httpd; }; then
+  if httpd_conflict; then
     if [ "$OPT_FORCE" -eq 1 ]; then warn "Apache httpd is enabled or running; --force given";
     else die "Apache httpd is installed and enabled/running. OxPanel serves sites with Nginx on ports 80 and 443; two web servers would fight over them. Stop and disable httpd (systemctl disable --now httpd) or use --force if you know what you are doing."; fi
   fi
-  listener="$(ss -H -ltnp 'sport = :80' 2>/dev/null | grep -v 'users:(("nginx"' || true)"
+  listener="$(port80_foreign)"
   if [ -n "$listener" ]; then
     if [ "$OPT_FORCE" -eq 1 ]; then warn "something other than nginx listens on port 80; --force given";
     else die "port 80 is in use by something other than nginx: $(printf '%s' "$listener" | head -1 | tr -s ' ')"; fi
   fi
-  if [ -d /etc/nginx ]; then
-    # Only a default server on the ports the engine's catch-all uses (80, 443)
-    # clashes with it; one on another port (the panel's 8443) does not.
-    EXISTING_DEFAULT_SERVER="$(grep -rlE '^[^#]*listen[[:space:]]+([^;[:space:]]*:)?(80|443)([[:space:]][^;]*)?[[:space:]]default_server' /etc/nginx --include='*.conf' 2>/dev/null | grep -v '/oxpanel\.d/\|00-oxpanel\.conf' || true)"
-    if [ -n "$EXISTING_DEFAULT_SERVER" ]; then
-      warn "Nginx already defines a default_server ($(printf '%s' "$EXISTING_DEFAULT_SERVER" | tr '\n' ' ')); the engine's own catch-all will be turned off so the two do not clash (OXPANEL_NGINX_DEFAULT_SERVER=false in $ENV_FILE)"
-    fi
+  EXISTING_DEFAULT_SERVER="$(nginx_foreign_default_server)"
+  if [ -n "$EXISTING_DEFAULT_SERVER" ]; then
+    warn "Nginx already defines a default_server ($(printf '%s' "$EXISTING_DEFAULT_SERVER" | tr '\n' ' ')); the engine's own catch-all will be turned off so the two do not clash (OXPANEL_NGINX_DEFAULT_SERVER=false in $ENV_FILE)"
   fi
 }
 EXISTING_DEFAULT_SERVER=""
@@ -2162,6 +2183,394 @@ apply_update_choices() {
   say "      update: keeping what this server has (mariadb=$OPT_MARIADB php=$OPT_PHP nodejs=$OPT_NODEJS)"
 }
 
+# ------------------------------------------------------------------ --check: is this server ready?
+# install.sh --check [the options of the planned install]: the checks the
+# install itself makes (the same functions), and those it cannot make on its
+# own (names, connections out, other software on the host), one line each:
+#   [✓] fine;  [!] a warning: the install can go on (the line says what it
+#   means);  [✗] a problem: the install would stop, or what was asked for
+#   would not work. Under each [!] and [✗]: what was found, and what to do.
+# The last line is CHECK: ready | ready, N warning(s) | not ready: N
+# problem(s), M warning(s); the exit status is 1 when there is a problem.
+# It changes nothing on the host: no package, no file outside this run's
+# temporary folder, no log, no key in the host's rpm database. Connections
+# out (each can be pointed elsewhere, or switched off with "off"):
+#   OXPANEL_CHECK_HTTPS_URL    any HTTPS address; default the certificate
+#                              authority's directory (Let's Encrypt)
+#   OXPANEL_MAIL_PORT25_CHECK  a public mail server, port 25 is only opened
+#                              and closed (the engine's own setting)
+#   OXPANEL_CHECK_EPEL_URL, OXPANEL_CHECK_RSPAMD_URL   where those packages come from
+CK_WARN=0 CK_BAD=0 M_OK="[ok]" M_WARN="[!!]" M_BAD="[XX]"
+ck_marks() {
+  if [ "$(locale charmap 2>/dev/null)" = UTF-8 ]; then M_OK='[✓]' M_WARN='[!]' M_BAD='[✗]'; fi
+}
+ck_head() { say ""; say "$1"; }
+ck_ok() { say "  $M_OK $1"; }
+ck_more() { local l; for l in "$@"; do say "        $l"; done; }
+ck_warn() { local t="$1"; shift; CK_WARN=$((CK_WARN + 1)); say "  $M_WARN $t"; ck_more "$@"; }
+ck_bad() { local t="$1"; shift; CK_BAD=$((CK_BAD + 1)); say "  $M_BAD $t"; ck_more "$@"; }
+# ck_sev <bad|warn> <title> [lines...]
+ck_sev() { local s="$1"; shift; if [ "$s" = bad ]; then ck_bad "$@"; else ck_warn "$@"; fi; }
+plural() { if [ "$1" -eq 1 ]; then printf '1 %s' "$2"; else printf '%s %ss' "$1" "$2"; fi; }
+
+# Who listens on a TCP port: "process unit" per line (unit from its cgroup).
+port_owners() { # <port>
+  local line name pid unit
+  ss -H -ltnp "sport = :$1" 2>/dev/null | while read -r line; do
+    name="$(printf '%s' "$line" | sed -n 's/.*users:(("\([^"]*\)",pid=.*/\1/p')"
+    pid="$(printf '%s' "$line" | sed -n 's/.*users:(("[^"]*",pid=\([0-9]*\).*/\1/p')"
+    unit=""
+    if [ -n "$pid" ]; then unit="$(sed -n 's#^0::.*/\([^/]*\)$#\1#p' "/proc/$pid/cgroup" 2>/dev/null | head -1)"; fi
+    printf '%s %s\n' "${name:-unknown}" "${unit:--}"
+  done | sort -u
+}
+# Only on loopback addresses (127.x, ::1)?
+port_loopback_only() { # <port>
+  local a
+  a="$(ss -H -ltn "sport = :$1" 2>/dev/null | awk '{print $4}')"
+  [ -n "$a" ] && ! printf '%s\n' "$a" | grep -Evq '^(127\.[0-9.]+|\[::1\]):'
+}
+# port_foreign <port> <allowed unit regex>: "process (unit)" of the owners
+# whose unit does not match, comma separated.
+port_foreign() { port_owners "$1" | RE="$2" awk '$2 !~ ENVIRON["RE"] {print $1 ($2 == "-" ? "" : " (" $2 ")")}' | paste -sd, - | sed 's/,/, /g'; }
+local_addrs() { ip -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1; }
+private_ipv4() {
+  case "$1" in
+    10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) return 0;;
+    *) return 1;;
+  esac
+}
+# The addresses this server is known by: its interfaces and the public ones given.
+my_addrs() { { local_addrs; printf '%s\n' "$OPT_PUBLIC_IPV4" "$OPT_PUBLIC_IPV6" "$OPT_DNS_IPV4" "$OPT_DNS_IPV6"; } | grep -v '^$' | sort -u; }
+# Behind NAT: no public address known (every interface address private, none given).
+behind_nat() {
+  local a
+  [ -z "$OPT_PUBLIC_IPV4$OPT_PUBLIC_IPV6$OPT_DNS_IPV4$OPT_DNS_IPV6" ] || return 1
+  for a in $(local_addrs); do
+    case "$a" in *:*) case "$a" in fd*|fc*|fe80*) ;; *) return 1;; esac;; *) private_ipv4 "$a" || return 1;; esac
+  done
+  return 0
+}
+# port25_open <host>: a TCP connection to its port 25 opens (it is closed at
+# once; nothing is sent).
+# shellcheck disable=SC2016  # $1 is expanded by the inner bash
+port25_open() { timeout 12 bash -c 'exec 3<>"/dev/tcp/$1/25"' _ "$1" 2>/dev/null; }
+in_etc_hosts() { awk -v n="$1" '!/^[[:space:]]*#/ {for (i = 2; i <= NF; i++) if (tolower($i) == n) f = 1} END {exit !f}' /etc/hosts 2>/dev/null; }
+LAST_HIT=""
+# ck_name <severity> <what> <name>: the name points at this server (public DNS
+# only: /etc/hosts is seen by this server alone).
+ck_name() {
+  local sev="$1" what="$2" name="$3" addrs a mine
+  LAST_HIT=""
+  addrs="$(getent -s dns ahosts "$name" 2>/dev/null | awk '{print $1}' | sort -u | paste -sd' ' -)"
+  if [ -z "$addrs" ]; then
+    if in_etc_hosts "$name"; then
+      ck_warn "$what $name is only in /etc/hosts" "public DNS does not know it, so other computers cannot reach it (nor the certificate authority)." "Create its A record pointing at this server's public address (handbook section 2.1)."
+    else
+      ck_sev "$sev" "$what $name does not resolve" "Create its A record (and AAAA with a public IPv6 address) pointing at this server (handbook section 2.1), wait until it answers, then check again."
+    fi
+    return 0
+  fi
+  mine="$(my_addrs)"
+  for a in $addrs; do if printf '%s\n' "$mine" | grep -qxF "$a"; then LAST_HIT="$a"; fi; done
+  if [ -n "$LAST_HIT" ]; then ck_ok "$what $name points at this server ($addrs)"; return 0; fi
+  if behind_nat; then
+    ck_warn "$what $name points at $addrs; this server's own addresses are private (behind NAT), so it cannot tell whether that is this server" "Give its public address with --public-ipv4 ADDR (and --public-ipv6) to have it compared."
+    return 0
+  fi
+  ck_sev "$sev" "$what $name points at $addrs, not at this server ($(printf '%s' "$mine" | paste -sd' ' -))" "Change its A/AAAA record to this server's public address."
+}
+# The effective host names of a run (as decide_mail / decide_db_browser make them).
+host_fqdn() { local f; f="$(hostname -f 2>/dev/null || hostname 2>/dev/null || true)"; printf '%s' "$f" | tr '[:upper:]' '[:lower:]'; }
+ck_mail_name() {
+  local n="$OPT_MAIL_HOSTNAME"
+  [ -n "$n" ] || n="$(mail_block_value OXPANEL_MAIL_HOSTNAME)"
+  if [ -z "$n" ]; then case "$(host_fqdn)" in *.*) n="$(host_fqdn)";; esac; fi
+  printf '%s' "$n"
+}
+ck_dbb_name() {
+  local n="$OPT_DB_BROWSER_HOSTNAME"
+  [ -n "$n" ] || n="$(env_block_current | sed -n 's/^OXPANEL_DB_BROWSER_NAME=//p' | tail -1)"
+  if [ -z "$n" ]; then case "$(host_fqdn)" in *.*) n="db.$(host_fqdn)";; esac; fi
+  printf '%s' "$n"
+}
+HOSTNAME_RE='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$'
+# ck_url <severity> <what> <url> <consequence>: an HTTPS address answers.
+ck_url() {
+  local sev="$1" what="$2" url="$3" why="$4" err
+  if [ "$url" = off ]; then ck_ok "$what: not checked (switched off)"; return 0; fi
+  if curl -fsS -o /dev/null --proto '=https,http' --connect-timeout 10 --max-time 20 "$url" 2>"$FLAG_DIR/curl.err"; then
+    ck_ok "$what: $url answers"
+  else
+    err="$(tail -1 "$FLAG_DIR/curl.err" | cut -c1-160)"
+    ck_sev "$sev" "$what: $url cannot be reached ($err)" "$why" "Ask the provider whether outgoing HTTPS is filtered, and check the server's DNS resolver (/etc/resolv.conf)."
+  fi
+}
+# Well-known folders of other hosting control panels.
+OTHER_PANEL_DIRS="/usr/local/cpanel /var/cpanel /usr/local/directadmin /usr/local/webuzo /usr/local/emps /usr/local/psa /opt/psa /usr/local/hestia /usr/local/vesta /usr/local/CyberCP /usr/local/ispconfig /usr/local/interworx /usr/local/lsws /www/server/panel /usr/local/sentora /etc/virtualmin-license"
+
+doctor() {
+  local mode mem need_mem free_mb v id ver arch base target fstype opts f u owners p rc out line n epel_for="" mail_on=0 dbb_on=0 dns_on=0 ours=0
+  ck_marks
+  installed oxpanel-daemon && ours=1
+  mail_wanted && mail_on=1
+  dbb_wanted && dbb_on=1
+  dns_wanted && dns_on=1
+  say "Checking whether this server is ready for OxPanel (nothing is changed)."
+
+  if [ "$ours" -eq 1 ]; then
+    ck_head "Already installed"
+    ck_ok "OxPanel engine $(cur_version) is installed$(installed oxpanel-panel && printf ', panel %s' "$(rpm -q --qf '%{VERSION}-%{RELEASE}' oxpanel-panel)")"
+    ck_more "Updates: sudo oxpanel-update --check (only looks), then sudo oxpanel-update. The checks below still run;" "OxPanel's own services are not counted as other software."
+  fi
+
+  ck_head "System"
+  ck_ok "running as root"
+  id="$(os_field ID)"; ver="$(os_field VERSION_ID)"; arch="$(uname -m)"
+  case "$ver" in
+    9|9.*)
+      case "$id" in
+        almalinux) ck_ok "$(os_field PRETTY_NAME), $arch";;
+        rocky|rhel|centos|ol) ck_warn "$(os_field PRETTY_NAME): a RHEL 9 rebuild, untested" "The installer goes on; OxPanel is tested on AlmaLinux 9 only.";;
+        *) ck_bad "$(os_field PRETTY_NAME) is not supported" "OxPanel needs AlmaLinux 9: choose the plain AlmaLinux 9 image at your provider.";;
+      esac;;
+    *) ck_bad "$(os_field PRETTY_NAME) is not supported" "OxPanel needs AlmaLinux 9: choose the plain AlmaLinux 9 image at your provider.";;
+  esac
+  [ "$arch" = x86_64 ] || ck_bad "architecture $arch is not supported" "OxPanel runs on x86_64 only."
+  command -v dnf >/dev/null || ck_bad "dnf is missing" "This is not a usual AlmaLinux 9: choose the plain AlmaLinux 9 image at your provider."
+  mode="$(selinux_mode)"
+  case "$mode" in
+    Enforcing) ck_ok "SELinux: Enforcing";;
+    Permissive) ck_warn "SELinux is Permissive: OxPanel works, but nothing is enforced" "Switch it on: setenforce 1, and SELINUX=enforcing in /etc/selinux/config (stays after a reboot).";;
+    *) ck_bad "SELinux is $mode: nothing would be confined (the installer would go on with a warning)" \
+         "Plain AlmaLinux 9 images have it on; a disabled SELinux usually means an image made for another control panel." \
+         "Best: reinstall the server with the plain AlmaLinux 9 image. Or switch it on and relabel every file (one long reboot):" \
+         "grubby --update-kernel ALL --remove-args selinux; sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config; touch /.autorelabel; reboot";;
+  esac
+  mem="$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)"
+  need_mem=1024; v="the engine, Nginx, PHP and MariaDB"
+  if [ "$mail_on" -eq 1 ]; then need_mem=2048; v="$v with email"; fi
+  if [ "$mail_on" -eq 1 ] && { [ "$OPT_MAIL_ANTIVIRUS" = yes ] || { [ -z "$OPT_MAIL_ANTIVIRUS" ] && [ "$(mail_block_value OXPANEL_MAIL_ANTIVIRUS)" = true ]; }; }; then
+    need_mem=3072; v="$v and ClamAV (about 1 GB by itself)"
+  fi
+  # MemTotal is a little below the size the provider sells.
+  if [ "${mem:-0}" -ge $((need_mem * 90 / 100)) ]; then ck_ok "memory: $mem MB"
+  else ck_warn "memory: $mem MB, less than the $need_mem MB that $v want" "The install goes on; services may be slow or stopped for lack of memory. Choose a bigger plan, or add swap."; fi
+  free_mb="$(free_mb_var)"
+  if [ "${free_mb:-0}" -lt "$MIN_FREE_MB" ]; then ck_bad "only ${free_mb} MB free on /var (the installer stops below ${MIN_FREE_MB} MB)" "Free some space or choose a bigger disk."
+  else ck_ok "free space on /var: ${free_mb} MB"; fi
+  if [ -d /run/systemd/system ]; then
+    if [ "$(stat -fc %T /sys/fs/cgroup 2>/dev/null)" = cgroup2fs ]; then ck_ok "systemd with cgroup v2"
+    else ck_bad "cgroup v1: the customers' memory, CPU and process limits need cgroup v2 (the AlmaLinux 9 default)" "Remove systemd.unified_cgroup_hierarchy=0 from the kernel command line (grubby --update-kernel ALL --remove-args systemd.unified_cgroup_hierarchy) and reboot."; fi
+  else
+    ck_bad "systemd is not running as PID 1 (a container?)" "OxPanel needs a whole server or virtual machine with systemd."
+  fi
+  if [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ]; then ck_ok "the clock is synchronised"
+  else ck_warn "the clock is not synchronised" "Certificates and signatures are checked against the time. Run: systemctl enable --now chronyd (it can take a minute)."; fi
+  case "$(host_fqdn)" in
+    *.*) ck_ok "host name: $(host_fqdn)";;
+    *) ck_warn "host name '$(host_fqdn)' is not a full name with a dot" "Mail and the database browser take their names from it. Set it: hostnamectl set-hostname host1.example.net (handbook section 2.1).";;
+  esac
+
+  ck_head "Other software (a clean server)"
+  n=0
+  for f in $OTHER_PANEL_DIRS; do
+    if [ -e "$f" ]; then
+      ck_bad "$f exists: another hosting control panel is (or was) installed here" "It owns the web, mail and DNS ports and replaces those programs with its own builds." "Reinstall the server, choosing the plain AlmaLinux 9 image at your provider (not an image with a control panel)."
+      n=1; break
+    fi
+  done
+  [ "$n" -eq 1 ] || ck_ok "no other hosting control panel found"
+  if httpd_conflict; then
+    if [ "$OPT_FORCE" -eq 1 ]; then ck_warn "Apache httpd is enabled or running (--force: the installer goes on)" "Two web servers would fight over ports 80 and 443."
+    else ck_bad "Apache httpd is enabled or running (the installer stops)" "OxPanel serves sites with Nginx on 80 and 443. If nothing on it is needed: systemctl disable --now httpd"; fi
+  elif installed httpd; then ck_warn "Apache httpd is installed (stopped and disabled)" "Leave it so: started, it would take ports 80 and 443 from Nginx. Or remove it: dnf remove httpd"
+  else ck_ok "no Apache httpd"; fi
+  out="$(port80_foreign)"
+  if [ -n "$out" ]; then
+    if [ "$OPT_FORCE" -eq 1 ]; then ck_warn "port 80 is held by $(port_foreign 80 '^nginx\.service$') (--force: the installer goes on)" "Nginx could not start while it does."
+    else ck_bad "port 80 is held by $(port_foreign 80 '^nginx\.service$') (the installer stops)" "Stop and disable that service (systemctl disable --now UNIT)."; fi
+  fi
+  owners="$(port_foreign 443 '^nginx\.service$')"
+  if [ -n "$owners" ]; then ck_bad "port 443 is held by $owners" "Nginx could not start (HTTPS for every site): stop and disable that service (systemctl disable --now UNIT)."; fi
+  if [ -z "$out" ] && [ -z "$owners" ]; then
+    if [ "$ours" -eq 0 ] && { unit_active nginx || [ -n "$(port_owners 80)" ]; }; then
+      ck_warn "an Nginx is already running" "OxPanel adds its own files next to its configuration; sites already in it stay and are not managed by OxPanel."
+    else ck_ok "ports 80 and 443: free, or OxPanel's own Nginx"; fi
+  fi
+  out="$(nginx_foreign_default_server)"
+  if [ -n "$out" ]; then ck_warn "Nginx already has a default server ($(printf '%s' "$out" | paste -sd' ' -))" "The engine's own catch-all is turned off so the two do not clash: unknown names get that server's page."; fi
+
+  # Mail.
+  u="$(other_mta || true)"
+  if [ -n "$u" ]; then
+    if [ "$mail_on" -eq 1 ]; then ck_bad "$u.service is running or enabled (the installer stops with --mail)" "It would hold port 25. OxPanel's email uses Postfix: systemctl disable --now $u"
+    else ck_warn "$u.service is running or enabled: another mail server" "Email by OxPanel (--mail, now or later) needs it gone: systemctl disable --now $u"; fi
+  fi
+  owners=""
+  for p in 25 465 587 110 143 993 995; do
+    out="$(port_foreign "$p" '^(postfix|dovecot)\.service$')"
+    [ -z "$out" ] || owners="$owners port $p: $out;"
+  done
+  if [ -n "$owners" ]; then ck_sev "$([ "$mail_on" -eq 1 ] && echo bad || echo warn)" "mail ports in use by other programs:${owners%;}" "Postfix and Dovecot could not listen there. Stop and disable those services (systemctl disable --now UNIT)."; fi
+  if [ "$mail_on" -eq 1 ] && ! mail_in_block; then
+    f=""
+    if installed postfix && rpm -V postfix 2>/dev/null | grep -q ' /etc/postfix/main.cf$'; then f="Postfix (main.cf)"; fi
+    if installed dovecot && rpm -V dovecot 2>/dev/null | grep -q ' /etc/dovecot/dovecot.conf$'; then f="${f:+$f, }Dovecot (dovecot.conf)"; fi
+    if [ -n "$f" ]; then ck_warn "$f already configured by someone else" "OxPanel takes over their configuration (the originals are kept as *.oxpanel-orig); mail set up there stops working as it was."; fi
+  fi
+  if [ -z "$u" ] && [ -z "$owners" ]; then ck_ok "no other mail server"; fi
+
+  # DNS.
+  n=0
+  if stock_named_on; then
+    n=1
+    if [ "$dns_on" -eq 1 ] && [ "$OPT_DISABLE_STOCK_NAMED" = yes ]; then ck_warn "the distribution's named.service runs: --disable-stock-named stops and disables it" "Zones it serves ($(grep -cE '^[[:space:]]*zone[[:space:]]' /etc/named.conf 2>/dev/null || echo 0) zone statements in /etc/named.conf) stop being served."
+    elif [ "$dns_on" -eq 1 ]; then ck_bad "the distribution's named.service is running or enabled (the installer stops with --dns)" "It would hold port 53. Move what it serves, then add --disable-stock-named."
+    else ck_warn "the distribution's named.service is running or enabled: another DNS server" "DNS hosting by OxPanel (--dns) would need it stopped (--disable-stock-named)."; fi
+  fi
+  out="$(port_foreign 53 '^(named|oxpanel-dns)\.service$')"
+  if [ -n "$out" ]; then
+    if port_loopback_only 53; then ck_ok "port 53: a local resolver only ($out)"
+    else ck_sev "$([ "$dns_on" -eq 1 ] && echo bad || echo warn)" "port 53 is held by $out" "The name server for customers' domains (--dns) could not listen there. Stop and disable that service."; n=1; fi
+  fi
+  [ "$n" -eq 1 ] || ck_ok "no other DNS server"
+
+  # Databases.
+  out="$(port_foreign 3306 '^$')"
+  if installed mariadb-server && [ ! -e "$STATE_DIR/mariadb-installed-by-installer" ]; then
+    if [ -n "$out" ]; then ck_warn "MariaDB is already installed and listens on the network (port 3306: $out)" "OxPanel leaves an existing MariaDB exactly as it is. --harden-existing-mariadb also removes its anonymous accounts and test database and turns the network listener off."
+    else ck_warn "MariaDB is already installed" "OxPanel leaves it exactly as it is (--harden-existing-mariadb: hardened as the handbook describes)."; fi
+  elif [ -n "$out" ] && ! installed mariadb-server; then
+    ck_sev "$([ "$OPT_MARIADB" = yes ] && echo bad || echo warn)" "port 3306 is held by $out (not this system's MariaDB)" "MariaDB for the customers' databases could not start. Stop and disable that database server, or install with --no-mariadb."
+  else ck_ok "no other database server"; fi
+
+  # The panel's port.
+  p="${OPT_PANEL_PORT:-8443}"
+  out="$(port_foreign "$p" '^nginx\.service$')"
+  if [ -n "$out" ]; then
+    if [ -n "$OPT_PANEL_RPM" ] && [ -z "$OPT_PANEL_HOSTNAME" ]; then ck_bad "port $p (the panel's) is held by $out" "Stop that service, or choose another port: --panel-port N."
+    else ck_warn "port $p is held by $out" "The panel uses it by default (added now or later): stop that service, or use --panel-port N."; fi
+  fi
+
+  # Firewalls.
+  if unit_active firewalld; then ck_ok "firewalld is running: the installer opens the ports OxPanel needs in its default zone"
+  else ck_warn "firewalld is not running: the installer opens no port" "Open 80 and 443 (and 25, 465, 587, 993, 995 with email, 53 with DNS hosting, the panel's port) in the firewall you use. To use firewalld: dnf install firewalld; systemctl enable --now firewalld"; fi
+  out=""
+  for u in iptables ip6tables nftables ufw csf lfd; do if unit_active "$u"; then out="${out:+$out, }$u"; fi; done
+  if [ -n "$out" ]; then ck_warn "another firewall is active: $out" "The installer changes only firewalld: open the ports listed above in it yourself, or use firewalld alone."; fi
+
+  ck_head "Network"
+  ck_url warn "outbound HTTPS (certificates)" "${OXPANEL_CHECK_HTTPS_URL:-https://acme-v02.api.letsencrypt.org/directory}" "Without it no site, mail or panel name gets its certificate (they stay on a self-signed one)."
+  if [ "$mail_on" -eq 1 ]; then
+    u="${OXPANEL_MAIL_PORT25_CHECK:-gmail-smtp-in.l.google.com}"
+    if [ "$u" = off ]; then ck_ok "outbound port 25: not checked (switched off)"
+    elif port25_open "$u"; then ck_ok "outbound port 25: $u answers (mail to other servers can leave)"
+    else ck_warn "outbound port 25 is blocked: $u does not answer on it" "Mail to other servers stays in the queue. Many providers block port 25 on new servers: ask them to open it."; fi
+  fi
+  epel_for=""
+  if [ "$OPT_FAIL2BAN" = yes ] && ! installed fail2ban-server; then epel_for="fail2ban"; fi
+  if [ "$OPT_MAIL" = yes ]; then epel_for="${epel_for:+$epel_for, }email"; fi
+  if [ "$OPT_DB_BROWSER" = yes ] && ! installed phpMyAdmin; then epel_for="${epel_for:+$epel_for, }the database browser"; fi
+  if [ -n "$epel_for" ] && ! installed epel-release; then
+    ck_url bad "EPEL (for $epel_for)" "${OXPANEL_CHECK_EPEL_URL:-https://mirrors.fedoraproject.org/metalink?repo=epel-9&arch=x86_64}" "The install would stop when it installs those packages."
+  fi
+  if [ "$OPT_MAIL" = yes ] && ! installed rspamd; then
+    ck_url bad "Rspamd's repository (email)" "${OXPANEL_CHECK_RSPAMD_URL:-https://rspamd.com/rpm-stable/centos-9/x86_64/repodata/repomd.xml}" "The install would stop when it installs the spam filter."
+  fi
+
+  ck_head "Names (public DNS)"
+  case "$(host_fqdn)" in *.*) ck_name warn "the server's name" "$(host_fqdn)";; esac
+  if [ "$mail_on" -eq 1 ]; then
+    n="$(ck_mail_name)"
+    if ! printf '%s' "$n" | grep -Eq "$HOSTNAME_RE"; then
+      ck_bad "email needs the mail server's name (the installer stops)" "Add --mail-hostname mail.example.net (it must resolve to this server)."
+    else
+      ck_name bad "the mail name" "$n"
+      if [ -n "$LAST_HIT" ]; then
+        v="$(getent -s dns hosts "$LAST_HIT" 2>/dev/null | awk '{print tolower($2)}' | sed 's/\.$//' | head -1)"
+        if [ "$v" = "$n" ]; then ck_ok "reverse DNS of $LAST_HIT is $n"
+        else ck_warn "reverse DNS of $LAST_HIT is ${v:-missing}, not $n" "Other mail servers distrust or refuse mail from it. Set the reverse name (PTR) of $LAST_HIT to $n at your provider."; fi
+      fi
+    fi
+  fi
+  if [ "$dbb_on" -eq 1 ]; then
+    n="$(ck_dbb_name)"
+    if ! printf '%s' "$n" | grep -Eq "$HOSTNAME_RE"; then ck_bad "the database browser needs its own name (the installer stops)" "Add --db-browser-hostname db.example.net (it must resolve to this server)."
+    elif [ "$n" = "$(ck_mail_name)" ] && [ "$mail_on" -eq 1 ] || [ "$n" = "$OPT_PANEL_HOSTNAME" ]; then ck_bad "the database browser's name $n is also the mail or panel name (the installer stops)" "Give it a name of its own: --db-browser-hostname db.example.net"
+    else ck_name bad "the database browser's name" "$n"; fi
+    if [ "$OPT_MARIADB" != yes ] && ! installed mariadb-server; then ck_bad "the database browser needs MariaDB (the installer stops)" "Install without --no-mariadb."; fi
+    if [ "$OPT_PHP" != yes ] && ! installed php-fpm; then ck_bad "the database browser needs PHP-FPM (the installer stops)" "Install without --no-php."; fi
+  fi
+  if [ -n "$OPT_PANEL_HOSTNAME" ]; then ck_name bad "the panel's name" "$OPT_PANEL_HOSTNAME"; fi
+  if [ "$OPT_DNS" = yes ]; then
+    if ! printf '%s' "$OPT_DNS_NAMESERVERS" | grep -Eq '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(,[a-z0-9]([a-z0-9.-]*[a-z0-9])?)*$'; then ck_bad "DNS hosting needs the name servers' names (the installer stops)" "Add --dns-nameservers ns1.example.net,ns2.example.net"
+    else for u in ${OPT_DNS_NAMESERVERS//,/ }; do ck_name warn "name server" "$u"; done; fi
+    printf '%s' "$OPT_DNS_CONTACT" | grep -Eq '^[a-z0-9._-]+@[a-z0-9]([a-z0-9.-]*[a-z0-9])?$' || ck_bad "DNS hosting needs the zones' contact (the installer stops)" "Add --dns-contact hostmaster@example.net"
+    [ -n "$OPT_DNS_IPV4$OPT_DNS_IPV6" ] || ck_bad "DNS hosting needs this server's public address (the installer stops)" "Add --dns-ipv4 ADDR and/or --dns-ipv6 ADDR (never guessed)."
+  fi
+  if [ -n "$OPT_PUBLIC_IPV4" ] && ! valid_public_ipv4 "$OPT_PUBLIC_IPV4"; then ck_bad "--public-ipv4 '$OPT_PUBLIC_IPV4' is not a public IPv4 address (the installer stops)" "Give the address customers reach this server at."; fi
+  if [ -n "$OPT_PUBLIC_IPV6" ] && ! valid_public_ipv6 "$OPT_PUBLIC_IPV6"; then ck_bad "--public-ipv6 '$OPT_PUBLIC_IPV6' is not a public IPv6 address (the installer stops)" "Give the address customers reach this server at."; fi
+
+  ck_head "Storage"
+  base="$(home_base)"
+  read -r target fstype opts <<<"$(fs_of "$base")"
+  ck_ok "customers' homes: $base, on $target ($fstype)"
+  if [ "$OPT_QUOTA" = yes ]; then
+    case "$fstype" in
+      xfs)
+        if printf '%s' "$opts" | tr ',' '\n' | grep -Eqx 'usrquota|uquota'; then ck_ok "disk limits: XFS user quotas are already on"
+        else ck_warn "disk limits: XFS switches user quotas on only at boot: one reboot after the install" "Add --reboot to reboot at the end, or reboot yourself; until then a disk limit on a customer is refused."; fi;;
+      ext4)
+        if ext4_quota_option "$opts" && ext4_quota_on "$target"; then ck_ok "disk limits: ext4 user quotas are already on"
+        else
+          ck_ok "disk limits: ext4, switched on during the install (no reboot)"
+          if [ -e "$target/aquota.user" ] && ! ext4_quota_on "$target"; then ck_warn "$target/aquota.user already exists (an earlier quota set-up)" "It is counted again (quotacheck) and used; nothing to do unless it belongs to other software."; fi
+        fi;;
+      *) ck_bad "disk limits need XFS or ext4; $target is $fstype" "Install without --quota (everything else works; a disk limit on a customer is refused), or put the homes on XFS or ext4 (--home-base PATH).";;
+    esac
+  fi
+
+  ck_head "Packages"
+  if [ -n "$epel_for" ] && ! installed epel-release && [ "$OPT_EPEL" != yes ]; then
+    ck_bad "$epel_for need EPEL, which is not allowed (the installer stops)" "Add --enable-epel."
+  fi
+  out="$FLAG_DIR/packages.out"
+  set +e
+  (
+    set -e
+    find_engine_rpm
+    if [ -n "$ENGINE_RPM" ]; then say "      engine package: $ENGINE_RPM"
+    elif stage_selected engine; then repo_resolve_engine; fi
+    verify_packages
+    check_panel_requirements
+  ) >"$out" 2>&1
+  rc=$?
+  set -e
+  while IFS= read -r line; do
+    case "$line" in
+      "ERROR: "*) ck_bad "${line#ERROR: }";;
+      "WARNING: "*) ck_warn "${line#WARNING: }";;
+      "") ;;
+      *) say "  $line";;
+    esac
+  done <"$out"
+  if [ "$rc" -eq 0 ]; then
+    if grep -q 'signature ok: ' "$out"; then ck_ok "the OxPanel packages to install are signed by the release key$(grep -q 'panel requirement met' "$out" && echo ', and the panel fits the engine')"
+    elif grep -q 'the engine is up to date' "$out"; then ck_ok "the engine is up to date: no package to install"
+    else ck_ok "no OxPanel package in this run"; fi
+  elif ! grep -q '^ERROR: ' "$out"; then ck_bad "the package checks failed (exit $rc)" "$(tail -1 "$out")"; fi
+
+  say ""
+  if [ "$CK_BAD" -eq 0 ]; then
+    say "RESULT: preflight ok"
+    if [ "$CK_WARN" -eq 0 ]; then say "CHECK: ready"; else say "CHECK: ready, $(plural "$CK_WARN" warning)"; fi
+    return 0
+  fi
+  say "CHECK: not ready: $(plural "$CK_BAD" problem), $(plural "$CK_WARN" warning)"
+  return 1
+}
+
 # After the engine stage of a run from the repository: when the new package
 # brought an installer other than this one, the rest of the run is done by it
 # (it knows the new version's host steps). Same arguments; what this run
@@ -2227,6 +2636,10 @@ main() {
     apply_update_choices
   fi
 
+  # --check (not an update): every check, reported one by one (doctor).
+  if [ "$OPT_CHECK" -eq 1 ] && [ "$OPT_UPDATE" -ne 1 ]; then
+    if doctor; then exit 0; else exit 1; fi
+  fi
   say "[preflight] checking the host"
   preflight
   find_engine_rpm

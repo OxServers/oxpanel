@@ -40,6 +40,8 @@ case "$INSTALL" in
       echo "-- units"; systemctl list-unit-files --no-legend 'oxpanel*' 'nginx*' 'fail2ban*' 'quotaon*' 2>&1
       echo "-- firewall"; firewall-cmd --list-all 2>&1
       echo "-- gpg"; pgrep -a 'gpg|dirmngr|keyboxd' || true
+      echo "-- /etc"; find /etc \( -path /etc/hosts -o -path /etc/resolv.conf \) -prune -o -printf '%p %s %T@\n' | sort
+      echo "-- /var/log, /var/lib"; find /var/log /var/lib -maxdepth 1 -printf '%p\n' | sort
     }
     host_state > check-state.before
     out="$(bash release/install.sh --check 2>&1)"; echo "$out" | tail -5
@@ -47,9 +49,47 @@ case "$INSTALL" in
     check "--check verified the signatures" bash -c 'echo "$1" | grep -q "signature ok: oxpanel-daemon-"' _ "$out"
     out="$(bash release/install.sh --check --yes --quota --no-reboot --fail2ban --enable-epel 2>&1)"; echo "$out" | tail -3
     check "--check with every option of the real run is still the preflight only" bash -c 'echo "$1" | grep -q "RESULT: preflight ok"' _ "$out"
-    host_state > check-state.after
+    # --check as the handbook shows it, with every option of a full install
+    # (email, the database browser, quotas, login banning). The names are
+    # only in /etc/hosts here (no public DNS for oxacc.test): warnings, not
+    # problems. The output is kept as the handbook's sample.
+    cp -p /etc/hosts hosts.before-check
+    echo "$(ip -o -4 addr show scope global | awk '{print $4}' | cut -d/ -f1 | head -1) mail.oxacc.test db.oxacc.test" >> /etc/hosts
+    full=(--quota --no-reboot --fail2ban --enable-epel --mail --mail-hostname mail.oxacc.test --db-browser --db-browser-hostname db.oxacc.test)
+    host_state > check-state.full.before
+    LC_ALL=C.UTF-8 bash release/install.sh --check "${full[@]}" > check-full.log 2>&1; rc=$?
+    host_state > check-state.full.after
+    cp check-state.full.after check-state.after
+    echo "--- check-full.log ---"; cat check-full.log; echo "----------------------"
+    check "--check with every option: ready (exit $rc), no problem line" bash -c "test $rc = 0 && grep -Eq '^CHECK: ready(, [0-9]+ warnings?)?\$' check-full.log && ! grep -q '\[✗\]' check-full.log"
+    check "it reports under every heading" bash -c 'for h in System "Other software (a clean server)" Network "Names (public DNS)" Storage Packages; do grep -qx "$h" check-full.log || { echo "no heading $h"; exit 1; }; done'
+    check "SELinux, the clean server, EPEL and Rspamd's repository are checked" bash -c "grep -q '\[✓\] SELinux: Enforcing' check-full.log && grep -q '\[✓\] no other hosting control panel found' check-full.log && grep -q '\[✓\] EPEL (for fail2ban, email, the database browser)' check-full.log && grep -q \"\[✓\] Rspamd's repository (email)\" check-full.log"
+    check "names only in /etc/hosts are a warning that says so" bash -c "grep -q '\[!\] the mail name mail.oxacc.test is only in /etc/hosts' check-full.log && grep -q \"\[!\] the database browser's name db.oxacc.test is only in /etc/hosts\" check-full.log"
+    check "the package signature was checked" grep -q 'signature ok: oxpanel-daemon-' check-full.log
+    check "nothing was installed or changed by --check with every option" bash -c 'diff check-state.full.before check-state.full.after'
     check "nothing was installed or changed by --check (packages, keys, fstab, mounts, quotas, repositories, state directory, log, units, firewall, no gpg process left)" \
       bash -c 'diff check-state.before check-state.after'
+
+    # A server that is not ready: conditions that are cheap to make and undo.
+    # Apache installed and running (holds port 80), another program on port 25,
+    # SELinux permissive, a database browser name that does not resolve, port
+    # 25 to the outside blocked (a mail server that does not exist).
+    check "make the bad conditions: httpd running, a listener on 25, SELinux permissive" bash -c 'dnf -y -q install httpd >/dev/null && systemctl start httpd && systemd-run --unit=oxacc-p25 --collect python3 -m http.server 25 >/dev/null && setenforce 0 && for i in $(seq 1 50); do ss -H -ltn "sport = :25" | grep -q . && exit 0; sleep 0.2; done; exit 1'
+    bad=(--mail --mail-hostname mail.oxacc.test --enable-epel --db-browser --db-browser-hostname nosuch.oxacc.invalid)
+    host_state > check-state.bad.before
+    OXPANEL_MAIL_PORT25_CHECK=port25.oxacc.invalid LC_ALL=C bash release/install.sh --check "${bad[@]}" > check-bad.log 2>&1; rc=$?
+    host_state > check-state.bad.after
+    echo "--- check-bad.log ---"; cat check-bad.log; echo "---------------------"
+    check "not ready (exit $rc), counted on the last line" bash -c "test $rc = 1 && tail -1 check-bad.log | grep -Eq '^CHECK: not ready: [0-9]+ problems?, [0-9]+ warnings?\$'"
+    check "plain ASCII marks without a UTF-8 locale" bash -c "grep -q '^  \[XX\] ' check-bad.log && grep -q '^  \[ok\] ' check-bad.log && ! grep -q '✓' check-bad.log"
+    check "[XX] Apache httpd running (the installer stops), with what to do" bash -c "grep -q '^  \[XX\] Apache httpd is enabled or running (the installer stops)' check-bad.log && grep -A1 'Apache httpd is enabled' check-bad.log | grep -q 'systemctl disable --now httpd'"
+    check "[XX] port 80 held by httpd, named with its unit" grep -q '^  \[XX\] port 80 is held by httpd (httpd.service) (the installer stops)' check-bad.log
+    check "[XX] port 25 held by another program (with --mail)" grep -q '^  \[XX\] mail ports in use by other programs: port 25: python3 (oxacc-p25.service)' check-bad.log
+    check "[XX] the database browser's name does not resolve" grep -q "^  \[XX\] the database browser's name nosuch.oxacc.invalid does not resolve" check-bad.log
+    check "[!!] SELinux permissive" grep -q '^  \[!!\] SELinux is Permissive' check-bad.log
+    check "[!!] outbound port 25 blocked" grep -q '^  \[!!\] outbound port 25 is blocked' check-bad.log
+    check "nothing was installed or changed by the failing --check" bash -c 'diff check-state.bad.before check-state.bad.after'
+    check "undo the bad conditions" bash -c 'setenforce 1 && systemctl stop oxacc-p25 httpd && dnf -y -q remove httpd >/dev/null && ! rpm -q httpd >/dev/null && cp -p hosts.before-check /etc/hosts && ! ss -H -ltn "sport = :25" | grep -q . && test "$(getenforce)" = Enforcing'
     start=$(date +%s)
     # Unattended, everything optional switched on: that is the widest run the rig can make.
     bash release/install.sh --yes --quota --no-reboot --fail2ban --enable-epel > install-1.log 2>&1; rc=$?
