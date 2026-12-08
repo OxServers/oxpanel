@@ -3186,7 +3186,8 @@ earlier is running and left as it is (`set up earlier and left as it is: fail2ba
 is running with …`); 0.5.2 said, wrongly, `not requested (--fail2ban): … limited
 only by sshd's own penalties`, although fail2ban kept running. It also brings
 serde_json 1.0.157, the JSON library, which corrects three advisories
-(RUSTSEC-2026-0649, -0650 and -0659), and this handbook gains the installation step by
+(RUSTSEC-2026-0649, -0650 and -0659), and pin-project-lite 0.2.19 (the version
+before was withdrawn by its authors), and this handbook gains the installation step by
 step (§3.0, "Step by step") and adding the panel to a server installed without
 it (§3.0, "Adding the panel later"). Update as usual (`sudo oxpanel-update`, or
 `sudo ./install.sh --yes` in the 0.5.3 folder); there is nothing to do by hand.

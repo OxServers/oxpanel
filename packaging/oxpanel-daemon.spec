@@ -202,7 +202,8 @@ if [ "$1" -eq 0 ] && /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/semodu
   the panel or another part later) says that login banning set up earlier
   is running and left as it is; 0.5.2 said, wrongly, that it was not
   requested. Nothing else in the installer's behaviour changes.
-- serde_json 1.0.157 (RUSTSEC-2026-0649, -0650, -0659).
+- serde_json 1.0.157 (RUSTSEC-2026-0649, -0650, -0659); pin-project-lite
+  0.2.19 (0.2.17 was yanked).
 - Handbook: the installation step by step; adding the panel to a server
   installed without it.
 * Mon Dec 07 2026 OxPanel contributors - 0.5.2-1
