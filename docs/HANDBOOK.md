@@ -1,6 +1,6 @@
 # OxPanel engine handbook
 
-Installation, configuration and operation of `oxpanel-daemon` v0.5.2 on
+Installation, configuration and operation of `oxpanel-daemon` v0.5.3 on
 AlmaLinux 9. Every command in this handbook has been run as written; where a
 step is only verifiable on a real host (SELinux, `PrivateNetwork`) that is said.
 
@@ -59,6 +59,36 @@ not touch an account, unit or Nginx file it has no record for.
 | SFTP (optional) | `openssh-server` with the stock `/etc/ssh/sshd_config`, which includes `/etc/ssh/sshd_config.d/*.conf` (the AlmaLinux default). OxPanel adds one drop-in there and never edits `sshd_config`. Without sshd, `host info` shows `sftp=false` and adding a key is refused. |
 | Disk quotas (optional) | Tenant homes on **XFS mounted with user quotas** (`uquota`, needs a reboot) or on **ext4 with user quotas switched on** (no reboot), and `xfsprogs` (ext4 also the package `quota`). The operator switches them on once (§9.1, or `install.sh --quota`); without them `host info` shows `disk_quota=false` and a disk limit is refused with the change to make. |
 | Databases (optional) | `mariadb-server` 10.4 or newer (AlmaLinux 9 ships 10.5) and, for PHP sites, `php-mysqlnd`. Not installed by the RPM: the installer does it (§3.0), or see §3.5. Without them the database RPCs refuse cleanly. |
+
+**A clean server.** Install OxPanel on a plain AlmaLinux 9: the operating system
+as it comes, with no other control panel and no web, mail, DNS or database
+server already set up on it. Many providers offer images with a control panel
+included ("AlmaLinux 9 + *some panel*"): do not choose those, choose the plain
+operating system (often called "AlmaLinux 9" or "AlmaLinux 9 minimal").
+
+Why it matters: another control panel already owns the ports OxPanel needs (80
+and 443 for websites, 25 and the other mail ports, 53 for DNS), and it replaces
+the web, mail and PHP software of the system with builds of its own, which
+OxPanel does not know. Such images also often come with SELinux switched off,
+and OxPanel relies on SELinux to keep customers apart. Removing the other panel
+afterwards rarely leaves a clean system: reinstalling the server with the plain
+image is quicker and safer.
+
+You do not have to check this by hand: `install.sh --check` (step 2 of "Step by
+step", §3.0) looks at all of it, says what it found and what to do, and changes
+nothing. What the installer itself does when it meets these things:
+
+- Apache (`httpd`) enabled or running, or another program on port 80: it stops
+  before changing anything (`--force` goes on regardless; not recommended).
+- SELinux disabled or permissive: it warns and goes on (nothing is confined
+  then); `--check` counts a disabled SELinux as a problem.
+- With `--mail`: Sendmail or Exim running or enabled stops it.
+- With `--dns`: the distribution's own `named` running or enabled stops it, unless
+  you add `--disable-stock-named` (then it is stopped and disabled).
+- A MariaDB that was already installed is left exactly as it is, also if it
+  listens on the network (`--harden-existing-mariadb` hardens it).
+- Another control panel, a program on port 443, or another firewall are not
+  stopped for by the installer; `--check` reports them.
 
 ### 2.1 Before you install: the server's own DNS records
 
@@ -165,8 +195,10 @@ after it explain each piece in detail. The examples use a server named
 `server1.example.net` with the public address `203.0.113.10`, administered from
 the address `203.0.113.5`: put your own in their place.
 
-**Step 1. Prepare the server.** Set the DNS records of §2.1 first, if you want
-email or the database browser. Then sign in and bring the system up to date:
+**Step 1. Prepare the server.** The server must be a plain AlmaLinux 9 with no
+other control panel ("A clean server", §2; step 2 checks it). Set the DNS
+records of §2.1 first, if you want email or the database browser. Then sign in
+and bring the system up to date:
 
 ```sh
 sudo dnf -y update
@@ -181,7 +213,154 @@ the installer:
 tmux new -s install
 ```
 
-**Step 2. Install the engine.** Choose one of the two commands below. Both ask
+**Step 2. Check the server.** Before anything is installed, let the installer
+look at the server and say whether it is ready. Give it the same options you
+will give the install in step 3 (the table there), so it checks exactly what
+that install needs; without options it checks the basic server:
+
+```sh
+curl -fsSL https://repo.oxpanel.io/install.sh | sudo bash -s -- --check
+curl -fsSL https://repo.oxpanel.io/install.sh | sudo bash -s -- --check \
+  --enable-epel --fail2ban --quota --public-ipv4 203.0.113.10 \
+  --mail --mail-hostname server1.example.net \
+  --db-browser --db-browser-hostname db.server1.example.net
+```
+
+It changes nothing on the server: it installs nothing, writes no file and no
+log. It prints one line per check, grouped under short headings:
+
+- `[✓]` fine.
+- `[!]` a warning: the installation can go on, but read the line: it says what
+  it means for you (for example, the provider blocks outgoing mail).
+- `[✗]` a problem: the installation would stop, or the part you asked for would
+  not work (for example, a name that does not point at the server gets no
+  certificate).
+
+Under every `[!]` and `[✗]` one or two indented lines say what was found and
+exactly what to do. (In a terminal without UTF-8 the marks are `[ok]`, `[!!]`
+and `[XX]`.) The last line sums it up: `CHECK: ready`, `CHECK: ready, 2 warnings`,
+or `CHECK: not ready: 2 problems, 1 warning`. Fix the problems and run the same
+command again until it says `ready`; then go on to step 3.
+
+A server that is ready: the real output of the check above (with email, the
+database browser, disk limits and login banning) on a fresh AlmaLinux 9 test
+server. Its names were only in `/etc/hosts` there, so they are warnings, and on
+XFS disk limits need one reboot. (The test server's own lines about its test
+signing key are left out.)
+
+```
+OxPanel installer 0.5.3 (2026-12-08T09:41:39Z); log: none (--check writes nothing)
+Checking whether this server is ready for OxPanel (nothing is changed).
+
+System
+  [✓] running as root
+  [✓] AlmaLinux 9.8 (Olive Jaguar), x86_64
+  [✓] SELinux: Enforcing
+  [✓] memory: 3911 MB
+  [✓] free space on /var: 18200 MB
+  [✓] systemd with cgroup v2
+  [✓] the clock is synchronised
+  [✓] host name: oxpanel-acc.test
+
+Other software (a clean server)
+  [✓] no other hosting control panel found
+  [✓] no Apache httpd
+  [✓] ports 80 and 443: free, or OxPanel's own Nginx
+  [✓] no other mail server
+  [✓] no other DNS server
+  [✓] no other database server
+  [✓] firewalld is running: the installer opens the ports OxPanel needs in its default zone
+
+Network
+  [✓] outbound HTTPS (certificates): https://mirrors.almalinux.org/mirrorlist/9/baseos answers
+  [✓] outbound port 25: not checked (switched off)
+  [✓] EPEL (for fail2ban, email, the database browser): https://mirrors.fedoraproject.org/metalink?repo=epel-9&arch=x86_64 answers
+  [✓] Rspamd's repository (email): https://rspamd.com/rpm-stable/centos-9/x86_64/repodata/repomd.xml answers
+
+Names (public DNS)
+  [!] the server's name oxpanel-acc.test is only in /etc/hosts
+        public DNS does not know it, so other computers cannot reach it (nor the certificate authority).
+        Create its A record pointing at this server's public address (handbook section 2.1).
+  [!] the mail name mail.oxacc.test is only in /etc/hosts
+        public DNS does not know it, so other computers cannot reach it (nor the certificate authority).
+        Create its A record pointing at this server's public address (handbook section 2.1).
+  [!] the database browser's name db.oxacc.test is only in /etc/hosts
+        public DNS does not know it, so other computers cannot reach it (nor the certificate authority).
+        Create its A record pointing at this server's public address (handbook section 2.1).
+
+Storage
+  [✓] customers' homes: /home, on / (xfs)
+  [!] disk limits: XFS switches user quotas on only at boot: one reboot after the install
+        Add --reboot to reboot at the end, or reboot yourself; until then a disk limit on a customer is refused.
+
+Packages
+        engine package: /root/acc/release/oxpanel-daemon-0.5.3-1.el9.x86_64.rpm
+        SHA256SUMS.asc: good signature by 52FE DF86 3BDB 94EA C992  7948 44B4 1F5A FBDF 8E26
+        checksum ok: oxpanel-daemon-0.5.3-1.el9.x86_64.rpm
+        signature ok: oxpanel-daemon-0.5.3-1.el9.x86_64.rpm (key 52FE DF86 3BDB 94EA C992  7948 44B4 1F5A FBDF 8E26)
+  [✓] the OxPanel packages to install are signed by the release key
+
+RESULT: preflight ok
+CHECK: ready, 4 warnings
+```
+
+A server that is not ready, on the same test server: Apache running, another
+program on port 25, SELinux switched to permissive, a database browser name that
+is not in DNS, and port 25 to the outside blocked. This terminal had no UTF-8,
+so the marks are the plain ones; the `[ok]` lines and the package lines are
+left out:
+
+```
+OxPanel installer 0.5.3 (2026-12-08T09:41:48Z); log: none (--check writes nothing)
+Checking whether this server is ready for OxPanel (nothing is changed).
+
+System
+  [!!] SELinux is Permissive: OxPanel works, but nothing is enforced
+        Switch it on: setenforce 1, and SELINUX=enforcing in /etc/selinux/config (stays after a reboot).
+
+Other software (a clean server)
+  [XX] Apache httpd is enabled or running (the installer stops)
+        OxPanel serves sites with Nginx on 80 and 443. If nothing on it is needed: systemctl disable --now httpd
+  [XX] port 80 is held by httpd (httpd.service) (the installer stops)
+        Stop and disable that service (systemctl disable --now UNIT).
+  [XX] mail ports in use by other programs: port 25: python3 (oxacc-p25.service)
+        Postfix and Dovecot could not listen there. Stop and disable those services (systemctl disable --now UNIT).
+
+Network
+  [!!] outbound port 25 is blocked: port25.oxacc.invalid does not answer on it
+        Mail to other servers stays in the queue. Many providers block port 25 on new servers: ask them to open it.
+
+Names (public DNS)
+  [!!] the server's name oxpanel-acc.test is only in /etc/hosts
+        public DNS does not know it, so other computers cannot reach it (nor the certificate authority).
+        Create its A record pointing at this server's public address (handbook section 2.1).
+  [!!] the mail name mail.oxacc.test is only in /etc/hosts
+        public DNS does not know it, so other computers cannot reach it (nor the certificate authority).
+        Create its A record pointing at this server's public address (handbook section 2.1).
+  [XX] the database browser's name nosuch.oxacc.invalid does not resolve
+        Create its A record (and AAAA with a public IPv6 address) pointing at this server (handbook section 2.1), wait until it answers, then check again.
+
+CHECK: not ready: 4 problems, 4 warnings
+```
+
+What it looks at:
+
+| Heading | Checks |
+|---|---|
+| System | root; AlmaLinux 9 on x86_64; SELinux (disabled is a problem, permissive a warning); enough memory for what you asked (1 GB for the basic server, 2 GB with email, 3 GB with the mail virus scanner); free space; systemd with cgroup v2; the clock synchronised; a full host name |
+| Other software | another hosting control panel; Apache; programs holding ports 80, 443, the mail ports, 53, 3306 or the panel's 8443 (with the program and its service); another mail or DNS server; a MariaDB already installed; firewalld and other firewalls |
+| Network | outgoing HTTPS (certificates); with email, outgoing port 25; EPEL and the spam filter's package source, when needed |
+| Names (public DNS) | the server's name, the mail name and the reverse name of its address, the database browser's name, the panel's and the name servers' names: each must point at this server. A name only in `/etc/hosts` is a warning (only this server sees it); behind NAT, give `--public-ipv4` so the address can be compared |
+| Storage | the file system of the customers' homes; with `--quota`, XFS (one reboot, step 5) or ext4 (no reboot) |
+| Packages | the OxPanel packages to install are signed by the release key; the repository's list of packages is signed; the panel fits the engine; EPEL allowed when a part needs it |
+
+On a server where OxPanel is already installed, the same check works with
+`sudo bash /usr/share/oxpanel/install.sh --check …` (for example before adding
+email); it says so, and does not count OxPanel's own services as other software.
+For updates, `sudo oxpanel-update --check` is the tool: it says what an update
+would change.
+
+**Step 3. Install the engine.** Choose one of the two commands below. Both ask
 nothing and both can be run again safely.
 
 *Without options: the basic server.*
@@ -200,7 +379,7 @@ curl -fsSL https://repo.oxpanel.io/install.sh | sudo bash
 | the SELinux settings OxPanel needs | the panel |
 
 Nothing in the right column is lost: each part can be switched on later with one
-command (step 5 and "Switching on an optional feature later").
+command (step 6 and "Switching on an optional feature later").
 
 *With options: choose the parts you want.* Options go after `bash -s --`. Add
 only the lines you need; each is independent of the others unless the table says
@@ -211,7 +390,7 @@ otherwise.
 | `--enable-epel` | allows the extra package source EPEL | nothing; required by the three options marked EPEL |
 | `--fail2ban` | bans addresses that guess SSH/SFTP (and mail) passwords | EPEL |
 | `--ignore-ip 203.0.113.5` | addresses login banning must never ban (yours) | `--fail2ban`; the address you are signed in from is added by itself |
-| `--quota` | disk limits for customers | homes on XFS or ext4; on XFS one reboot (step 4) |
+| `--quota` | disk limits for customers | homes on XFS or ext4; on XFS one reboot (step 5) |
 | `--public-ipv4 203.0.113.10` | the address the panel tells customers to point their domains at | nothing; it is never guessed |
 | `--mail` | mailboxes, forwarders, spam filter, webmail | EPEL; the DNS records of §2.1 |
 | `--mail-hostname server1.example.net` | the name mail servers and mail programs use for this server | `--mail`; the name must point here and be the address's reverse DNS name. Left out, the server's own full name is used |
@@ -232,7 +411,7 @@ curl -fsSL https://repo.oxpanel.io/install.sh | sudo bash -s -- \
 `sudo bash /usr/share/oxpanel/install.sh --help` lists every option once the
 engine is installed.
 
-**Step 3. Read the last line.** The run takes a few minutes and ends with one
+**Step 4. Read the last line.** The run takes a few minutes and ends with one
 line that says how it went:
 
 ```
@@ -244,13 +423,13 @@ RESULT: ok changes=31 warnings=0 reboot_required=no
 - `warnings=` above 0: scroll up and read the lines that start with `WARNING`.
   A warning does not stop the installation (for example: the provider blocks
   outgoing port 25, so mail cannot be sent to other servers yet).
-- `reboot_required=yes` appears with `--quota` on XFS: go to step 4.
+- `reboot_required=yes` appears with `--quota` on XFS: go to step 5.
 - A line starting with `ERROR` instead: the installer stopped there. Fix what it
   names and run the same command again; finished steps are skipped.
 
 The whole run is also in `/var/log/oxpanel-install.log`.
 
-**Step 4. Finish disk limits (only with `--quota` on XFS).** XFS switches disk
+**Step 5. Finish disk limits (only with `--quota` on XFS).** XFS switches disk
 limits on only when the server starts, so one reboot is needed:
 
 ```sh
@@ -264,9 +443,9 @@ sudo bash /usr/share/oxpanel/install.sh --yes --only quota --quota
 ```
 
 It ends with `RESULT: ok … reboot_required=no`. On ext4 there is no reboot and
-no step 4: the limits are on when step 2 ends.
+no step 5: the limits are on when step 3 ends.
 
-**Step 5. Add the panel (optional, now or any time later).** The panel is a
+**Step 6. Add the panel (optional, now or any time later).** The panel is a
 separate package that you copy to the server as a file, for example into
 `/root`. Then:
 
@@ -282,10 +461,11 @@ and set up two-factor authentication. ("Adding the panel later", below, shows
 the full output.)
 
 To install the engine and the panel in one go instead, copy the panel file to
-the server before step 2 and add `--panel-rpm /root/oxpanel-panel-0.6.0-1.el9.x86_64.rpm`
-to the options there.
+the server before step 3 and add `--panel-rpm /root/oxpanel-panel-0.6.0-1.el9.x86_64.rpm`
+to the options there (and to the check of step 2, which then checks the panel
+package too).
 
-**Step 6. Check the server.**
+**Step 7. Check the installed server.**
 
 ```sh
 cat /var/lib/oxpanel-installer/status     # result=ok, and what the last run did
@@ -434,7 +614,7 @@ release key `RPM-GPG-KEY-oxpanel`, a `SHA256SUMS` file and its signature
 `SHA256SUMS.asc`. Copy it to the server and run the installer in it:
 
 ```sh
-cd oxpanel-0.5.2-release                 # the directory with install.sh and the RPM
+cd oxpanel-0.5.3-release                 # the directory with install.sh and the RPM
 sha256sum -c SHA256SUMS                  # catches a damaged copy (the installer checks the signatures)
 sudo ./install.sh                        # interactive: asks the few questions it has
 sudo ./install.sh --yes                  # unattended, with the safe defaults
@@ -557,7 +737,7 @@ reports; a second run says `changes=0`.
   ends with `RESULT: ok changes=0 …`. Email and the other parts already on the
   server stay as they are.
 - **Installed from a release folder**: go into that folder (`cd
-  oxpanel-0.5.2-release`) and use `sudo ./install.sh` as written.
+  oxpanel-0.5.3-release`) and use `sudo ./install.sh` as written.
 
 ```sh
 # DNS hosting: BIND as oxpanel-dns, port 53 opened. Needs the two name servers,
@@ -2642,7 +2822,7 @@ workstation; you only need `/dev/kvm` to be readable — and drives it over SSH.
 | `INSTALL=rpm` | | Builds the RPM from your working tree and `dnf install`s it in the VM. Fast path for uncommitted changes and for the packaging. |
 | `INSTALL=installer` | | Builds the release (`make dist`), signs it with a throwaway key made for the run (`scripts/test-sign-dist.sh`, on the workstation: needs `gnupg2` and `rpm-sign`; the phases set `OXPANEL_TEST_RELEASE_KEY_FPR` so that `install.sh` trusts that key, and say so; `upgrade` and `product` do the same), copies its release (built in `dist/acceptance-release`, never `dist/release`, which may hold a release signed with the real key) into the VM, installs firewalld (a host that has a firewall) and runs `install.sh --yes --quota --no-reboot --fail2ban --enable-epel`; asserts the second run changes nothing; phase 15 reboots and runs the installer again. Default phases add 09 (signatures), 16 (fail2ban) and 95 (uninstall). |
 | `INSTALL=upgrade` | | Installs the 0.1.0 RPM (built from `OLD_REF`, default `d38bae2`, by `make rpm-old`) by hand, creates tenants and sites, then upgrades with the release's `install.sh` (phase 12). Default phases `10 12 20 30`. |
-| `INSTALL=repo` | | The signed repository. Builds the release (0.5.2-1), the same version as release 2 (0.5.2-2, what an update brings) and the previous release (`OLD_REF`, default `v0.5.0`), and arranges them into repository states signed with a throwaway key (`scripts/test-sign-repo.sh`: `make sign`, `make repo`, `make sign-repo` with the test override). The VM serves them to itself over HTTPS (`https://repo.oxacc.test:9443`, a local authority it trusts, static files only and no directory listings, like GitHub Pages); nothing leaves the VM. Phase 08: on the fresh host the one-line install is refused, changing nothing, for changed metadata, metadata signed by another key, a package changed after signing, an unsigned package, a package signed by another key and an unreachable repository; the careful install (`gpgv`) is checked. Phase 10: the one-line install, with the panel from a file (`OLD_PANEL_RPM`). Phase 13: `oxpanel-update` (refused while the metadata is changed; a panel needing a newer engine refused; then the engine and the newer panel from `PANEL_RPM`, in that order), a plain `dnf upgrade` leaving OxPanel alone, rollback to 0.5.2-1 and 0.5.0 and back, uninstall. Default phases `08 10 13`. |
+| `INSTALL=repo` | | The signed repository. Builds the release (0.5.3-1), the same version as release 2 (0.5.3-2, what an update brings) and the previous release (`OLD_REF`, default `v0.5.0`), and arranges them into repository states signed with a throwaway key (`scripts/test-sign-repo.sh`: `make sign`, `make repo`, `make sign-repo` with the test override). The VM serves them to itself over HTTPS (`https://repo.oxacc.test:9443`, a local authority it trusts, static files only and no directory listings, like GitHub Pages); nothing leaves the VM. Phase 08: on the fresh host the one-line install is refused, changing nothing, for changed metadata, metadata signed by another key, a package changed after signing, an unsigned package, a package signed by another key and an unreachable repository; the careful install (`gpgv`) is checked. Phase 10: the one-line install, with the panel from a file (`OLD_PANEL_RPM`). Phase 13: `oxpanel-update` (refused while the metadata is changed; a panel needing a newer engine refused; then the engine and the newer panel from `PANEL_RPM`, in that order), a plain `dnf upgrade` leaving OxPanel alone, rollback to 0.5.3-1 and 0.5.0 and back, uninstall. Default phases `08 10 13`. |
 | `INSTALL=repo-upgrade` | | A server of the previous release (`OLD_REF=v0.5.0`) installed from its signed folder (`OLD_FROM=bundle`, the default) or by its own `install.sh --repo-url` from a repository (`OLD_FROM=repo`), switched to the repository by the hosted installer (`--update`) and updated with `oxpanel-update`; sites answer and reconcile is clean throughout. Default phases `10 13 30`. |
 | `INSTALL=repo-panel-later` | | The panel added later: needs `PANEL_RPM=…`. The repository is prepared as for `INSTALL=repo`; the panel is test-signed, and also kept unsigned and signed by another key. Phase 10 installs the engine only with the one-line install (`--fail2ban --enable-epel --mail …`), then adds the database browser with `/usr/share/oxpanel/install.sh --yes --only db-browser …`; phase 27 adds the panel by the route `PANEL_LATER_ROUTE` names (`A`, the default: `oxpanel-update --panel-rpm FILE`; `B`: `/usr/share/oxpanel/install.sh --yes --panel-rpm FILE`; `C`: the hosted installer with `--update --panel-rpm FILE`), and runs the other two afterwards. Default phases `10 27 30`. |
 | `INSTALL=product` | | The whole product: needs `PANEL_RPM=/path/oxpanel-panel-X.rpm` (built in the panel's repository). Builds the release with the panel in it (`make dist PANEL_RPM=…`) and runs `install.sh --yes --fail2ban --enable-epel --mail --mail-hostname mail.oxacc.test --no-mail-antivirus` on a host with firewalld (email on from the start), keeping the first administrator's one-time password it prints; asserts a second run changes nothing and creates no second administrator. The test host never reaches out: a unit drop-in sets `OXPANEL_MAIL_PORT25_CHECK=off` and points `OXPANEL_ACME_DIRECTORY_URL` at nothing before the engine first starts, and while phase 25 drives email a firewall rule refuses connections to port 25 of any other host. Default phases `10 25 20 30 60 95`. With `KEEP=1` the panel is also reachable from the workstation at `https://127.0.0.1:8443/` and the VM's port 443 at `127.0.0.1:8444` (a browser, or the panel's Playwright suites with `make ui-e2e-host`). |
@@ -2993,6 +3173,27 @@ A server without the database browser is not affected. The acceptance rig proves
 the update from 0.5.1 with the browser switched on (`INSTALL=upgrade OLD_REF=v0.5.1`:
 the old file refuses `js/messages.php`; after the update the page loads all its
 scripts and the list of databases shows the account's databases).
+
+**0.5.2 to 0.5.3** brings the server check: `install.sh --check` with the
+options of a planned install now reports everything the install needs, one line
+per check, and ends with `CHECK: ready` or `CHECK: not ready: …` (§3.0, "Step by
+step", step 2). Before, it stopped at the first problem and checked less; it
+still changes nothing. `oxpanel-update --check` is unchanged: it says what an
+update would do. On a server, the update changes nothing but one message. A run of the
+installer that does not name `--fail2ban` (`oxpanel-update`, adding the panel or
+another part later) now says in its `[fail2ban]` stage that login banning set up
+earlier is running and left as it is (`set up earlier and left as it is: fail2ban
+is running with …`); 0.5.2 said, wrongly, `not requested (--fail2ban): … limited
+only by sshd's own penalties`, although fail2ban kept running. It also brings
+serde_json 1.0.157, the JSON library, which corrects three advisories
+(RUSTSEC-2026-0649, -0650 and -0659), and this handbook gains the installation step by
+step (§3.0, "Step by step") and adding the panel to a server installed without
+it (§3.0, "Adding the panel later"). Update as usual (`sudo oxpanel-update`, or
+`sudo ./install.sh --yes` in the 0.5.3 folder); there is nothing to do by hand.
+The acceptance rig proves the update from 0.5.2 from its folder
+(`INSTALL=upgrade OLD_REF=v0.5.2`) and from the repository
+(`INSTALL=repo-upgrade OLD_REF=v0.5.2 OLD_FROM=bundle|repo`), and the panel added
+later (`INSTALL=repo-panel-later`).
 
 **Uninstall the engine, keep the tenants:** `sudo ./install.sh --uninstall` (on a server
 from the repository: `sudo /usr/share/oxpanel/install.sh --uninstall`; asks first;
