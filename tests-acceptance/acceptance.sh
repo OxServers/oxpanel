@@ -15,6 +15,10 @@ OXPANEL_TEST_RELEASE_KEY_FPR="${OXPANEL_TEST_RELEASE_KEY_FPR:-}"
 TARGET="${TARGET:-}"; TARGET_PORT="${TARGET_PORT:-22}"; TARGET_KEY="${TARGET_KEY:-}"; I_UNDERSTAND="${I_UNDERSTAND:-0}"
 SSH_PORT="${SSH_PORT:-2222}"; HTTP_PORT="${HTTP_PORT:-8080}"; PANEL_HTTPS_PORT="${PANEL_HTTPS_PORT:-8443}"; SITES_HTTPS_PORT="${SITES_HTTPS_PORT:-8444}"
 PHASE_TIMEOUT="${PHASE_TIMEOUT:-900}"; INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-2400}"
+# Phase 25 drives a WordPress download from wordpress.org; when that network
+# stalls, the engine waits for its own download limit (10 minutes) before it
+# gives up and the phase goes on with the offline release. Its budget covers that.
+PRODUCT_TIMEOUT="${PRODUCT_TIMEOUT:-1800}"
 IMAGE_BASE=https://repo.almalinux.org/almalinux/9/cloud/x86_64/images
 IMAGE_NAME=AlmaLinux-9-GenericCloud-latest.x86_64.qcow2
 QEMU=/usr/libexec/qemu-kvm
@@ -174,7 +178,7 @@ run_phase() { # <NN> → script name
         fi;;
     # The panel added later to an engine-only server from the repository (INSTALL=repo-panel-later).
     27) run_remote 27-panel-later "$INSTALL_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/27-panel-later.sh" || rc=$?;;
-    25) run_remote 25-product "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/25-product.sh" || rc=$?;;
+    25) run_remote 25-product "$PRODUCT_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/25-product.sh" || rc=$?;;
     20) run_remote 20-integration "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/20-integration.sh" || rc=$?;;
     22) run_remote 22-tier1-web "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/22-tier1-web.sh" || rc=$?;;
     24) run_remote 24-tier1-apps "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/24-tier1-apps.sh" || rc=$?;;

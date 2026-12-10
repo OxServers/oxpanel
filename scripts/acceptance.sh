@@ -48,7 +48,7 @@ esac
 export PHASES="${PHASES:-$DEFAULT_PHASES}" SOAK_N="${SOAK_N:-20}" I_UNDERSTAND="${I_UNDERSTAND:-0}" REFRESH_IMAGE="${REFRESH_IMAGE:-0}"
 export GIT_URL="${GIT_URL:-}" GIT_REF="${GIT_REF:-}" VM_CPUS="${VM_CPUS:-}" VM_MEM="${VM_MEM:-}" OLD_FROM="${OLD_FROM:-bundle}"
 export PANEL_LATER_ROUTE="${PANEL_LATER_ROUTE:-A}"
-export PHASE_TIMEOUT="${PHASE_TIMEOUT:-900}" INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-2400}" TARGET_PORT="${TARGET_PORT:-22}"
+export PHASE_TIMEOUT="${PHASE_TIMEOUT:-900}" INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-2400}" PRODUCT_TIMEOUT="${PRODUCT_TIMEOUT:-1800}" TARGET_PORT="${TARGET_PORT:-22}"
 say() { echo "[acceptance] $*" >&2; }
 # The rig builds and test-signs its release in a folder of its own: dist/release
 # may hold a release signed with the real key, which a test run must not touch.
@@ -155,7 +155,7 @@ esac
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"; OUT="$ROOT/dist/acceptance/$STAMP"; mkdir -p "$OUT"; ln -sfn "$STAMP" "$ROOT/dist/acceptance/latest"
 ARGS=(--security-opt label=disable -v "$ROOT:/work:ro" -v oxpanel-images:/cache -v "$OUT:/out"
       -e ROOTFS -e INSTALL -e KEEP -e ACCEL -e TARGET -e CONTINUE -e PHASES -e SOAK_N -e I_UNDERSTAND -e REFRESH_IMAGE
-      -e GIT_URL -e GIT_REF -e VM_CPUS -e VM_MEM -e PHASE_TIMEOUT -e INSTALL_TIMEOUT -e TARGET_PORT
+      -e GIT_URL -e GIT_REF -e VM_CPUS -e VM_MEM -e PHASE_TIMEOUT -e INSTALL_TIMEOUT -e PRODUCT_TIMEOUT -e TARGET_PORT
       -e OXPANEL_TEST_RELEASE_KEY_FPR -e OLD_FROM -e PANEL_LATER_ROUTE)
 [ -z "$TARGET" ] && [ "$ACCEL" = kvm ] && ARGS+=(--device /dev/kvm)
 if [ -n "${TARGET_KEY:-}" ]; then ARGS+=(-v "$TARGET_KEY:/target-key:ro" -e TARGET_KEY=/target-key); fi
