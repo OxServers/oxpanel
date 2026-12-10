@@ -1648,6 +1648,17 @@ ext4_quota_feature() { tune2fs -l "$1" 2>/dev/null | grep -i '^Filesystem featur
 # quotaon -p exits 1 when quotas are ON (and 0 when off): only its words count.
 ext4_quota_on() { local out; out="$(quotaon -p -u "$1" 2>/dev/null)" || true; grep -q ' is on$' <<<"$out"; }
 ext4_fstab_opts() { awk -v t="$1" '$1!~/^#/ && $2==t && $3=="ext4" {print $4}' /etc/fstab; }
+# ext4_quota_refusal <mount point>: why switching quotas on there would be
+# refused before anything changes (empty: it would not). The quota stage and
+# --check both ask this.
+ext4_quota_refusal() {
+  local target="$1" qf="${1%/}/aquota.user"
+  if [ -z "$(ext4_fstab_opts "$target")" ]; then
+    echo "$target is mounted but has no ext4 line in /etc/fstab (a systemd .mount unit?): add the quota mount options there yourself (HANDBOOK 9.1)"
+  elif ! ext4_quota_feature "$(findmnt -no SOURCE "$target")" && [ -e "$qf" ] && ! grep -qxF "$qf" "$STATE_DIR/quota-files" 2>/dev/null; then
+    echo "$qf already exists and OxPanel did not create it (another tool's quota file, perhaps with its limits): it is not overwritten. Switch quotas on with it yourself (HANDBOOK 9.1), or move it away and run again."
+  fi
+}
 
 # The quota file must be quota_db_t, or quotaon.service (quota_t) is denied at
 # boot and quotas stay off. quotacheck replaces the file (a new inode, labelled
@@ -1715,10 +1726,8 @@ stage_quota_ext4() { # <mount point> <mount options>
     return 0
   fi
   # Refuse what cannot be done safely, before changing anything.
-  [ -n "$(ext4_fstab_opts "$target")" ] || die "$target is mounted but has no ext4 line in /etc/fstab (a systemd .mount unit?): add the quota mount options there yourself (HANDBOOK 9.1)"
-  if [ "$journalled" = 1 ] && [ -e "$qf" ] && ! grep -qxF "$qf" "$STATE_DIR/quota-files" 2>/dev/null; then
-    die "$qf already exists and OxPanel did not create it (another tool's quota file, perhaps with its limits): it is not overwritten. Switch quotas on with it yourself (HANDBOOK 9.1), or move it away and run again."
-  fi
+  local why; why="$(ext4_quota_refusal "$target")"
+  [ -z "$why" ] || die "$why"
   installed quota || run dnf -y install quota || return 1
   fopts="$(ext4_fstab_opts "$target")"
   if ext4_quota_option "$fopts"; then
@@ -2524,8 +2533,9 @@ doctor() {
       ext4)
         if ext4_quota_option "$opts" && ext4_quota_on "$target"; then ck_ok "disk limits: ext4 user quotas are already on"
         else
-          ck_ok "disk limits: ext4, switched on during the install (no reboot)"
-          if [ -e "$target/aquota.user" ] && ! ext4_quota_on "$target"; then ck_warn "$target/aquota.user already exists (an earlier quota set-up)" "It is counted again (quotacheck) and used; nothing to do unless it belongs to other software."; fi
+          v="$(ext4_quota_refusal "$target")"
+          if [ -n "$v" ]; then ck_bad "disk limits: the installer would stop" "$v"
+          else ck_ok "disk limits: ext4, switched on during the install (no reboot)"; fi
         fi;;
       *) ck_bad "disk limits need XFS or ext4; $target is $fstype" "Install without --quota (everything else works; a disk limit on a customer is refused), or put the homes on XFS or ext4 (--home-base PATH).";;
     esac

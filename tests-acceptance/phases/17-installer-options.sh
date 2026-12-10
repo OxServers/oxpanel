@@ -173,6 +173,9 @@ sed -i '/et.img/d' /etc/fstab; mkfs.ext4 -q -F /var/et.img
 sed -i '\#^/mnt/et/aquota.user$#d' /var/lib/oxpanel-installer/quota-files
 echo '/var/et.img /mnt/et ext4 loop 0 0' >> /etc/fstab; systemctl daemon-reload; mount /mnt/et
 echo theirs > /mnt/et/aquota.user
+# --check says the same before anything is tried (the installer's own test).
+LC_ALL=C bash release/install.sh --check --quota --home-base /mnt/et --only quota > opt-ext4-theirs-check.log 2>&1; rc=$?
+check "--check: the foreign quota file is a problem, in the installer's words (exit $rc)" bash -c '[ "$1" = 1 ] && grep -q "^  \[XX\] disk limits: the installer would stop" opt-ext4-theirs-check.log && grep -q "OxPanel did not create it" opt-ext4-theirs-check.log && grep -q "^CHECK: not ready" opt-ext4-theirs-check.log' _ "$rc"
 $INST --quota --home-base /mnt/et --only quota > opt-ext4-theirs.log 2>&1; rc=$?
 tail -3 opt-ext4-theirs.log
 check "a quota file OxPanel did not create is refused, not overwritten" bash -c '[ "$1" != 0 ] && grep -q "OxPanel did not create it" opt-ext4-theirs.log && [ "$(cat /mnt/et/aquota.user)" = theirs ]' _ "$rc"

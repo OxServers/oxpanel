@@ -1001,6 +1001,7 @@
   sh tests-acceptance/phases/10-install.sh [!!] outbound port 25 blocked
   sh tests-acceptance/phases/10-install.sh plain ASCII marks without a UTF-8 locale
   sh tests-acceptance/phases/10-install.sh nothing was installed or changed by the failing --check
+  sh tests-acceptance/phases/17-installer-options.sh --check: the foreign quota file is a problem, in the installer's words
 
 [Operations] Package signatures
   sh tests-acceptance/phases/09-signatures.sh install.sh --check accepts the signed release
