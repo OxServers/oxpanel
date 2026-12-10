@@ -15,6 +15,11 @@ T=upg1
 
 OLDV=$(rpm -q --qf '%{VERSION}-%{RELEASE}' oxpanel-daemon)
 info "installed before the upgrade: $OLDV ($(oxpanel-daemon --version))"
+# ACME accounts at the start: those this phase makes (the browser section's,
+# and the account the engine makes for the panel's certificate when the
+# release brings a panel, against the offline directory) go at its end:
+# phase 20 expects only its own.
+ls /var/lib/oxpanel-acme/account/ 2>/dev/null | sort > acme-accounts.start
 check "the old engine is running" daemon_active
 
 OLD_MAIL=0; OLD_030=0
@@ -344,5 +349,6 @@ fi
 # ---- clean up what this phase made: the pre-existing tenant goes in one step
 check "the upgraded tenant is deleted with everything it has (cascade)" bash -c "oxpanel-ctl tenant delete $T --cascade --confirm $T --wait | grep -q 'kind=JOB_KIND_DELETE_TENANT .* state=JOB_STATE_SUCCEEDED'"
 check "nothing of it is left" bash -c "! id $T 2>/dev/null && test ! -e /etc/systemd/system/oxpanel-task-$T-nightly.timer && test ! -e /home/$T && test -z \"\$(ls /etc/nginx/oxpanel.d | grep upg.test)\" && test -z \"\$(oxpanel-ctl backup list $T 2>/dev/null)\""
+comm -13 acme-accounts.start <(ls /var/lib/oxpanel-acme/account/ 2>/dev/null | sort) | while read -r f; do rm -f "/var/lib/oxpanel-acme/account/$f"; done
 n=$(avc_count); if [ "$n" = 0 ]; then ok "zero AVC denials"; else avc_dump; fail "$n AVC denial(s)"; fi
 phase_end
