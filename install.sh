@@ -71,6 +71,7 @@ OPT_PUBLIC_IPV4="" OPT_PUBLIC_IPV6=""
 OPT_ALLOW_UNSIGNED=""
 OPT_UPDATE=0 OPT_TO="" OPT_CHANNEL="" OPT_FORCE_ROLLBACK=0
 OPT_MARIADB_CLI="" OPT_PHP_CLI="" OPT_NODEJS_CLI=""
+OPT_PHP_NETWORK=""
 ENGINE_FROM_REPO=0 ENGINE_REPO_CURRENT=0
 CHOICES_FILE=/var/lib/oxpanel-installer/choices
 PANEL_NAME_BEFORE=""
@@ -191,6 +192,11 @@ Updates (from the repository; what oxpanel-update runs)
   --no-php              skip PHP-FPM and php-cli (PHP sites and PHP scheduled tasks)
   --mask-php-fpm        mask the shared php-fpm.service even if it is in use
   --no-mariadb          skip MariaDB
+  --no-php-network      leave SELinux's httpd_can_network_connect as it is. By
+                        default it is switched on: customers' PHP (which runs in
+                        the web server's domain) may open connections out, as
+                        WordPress updates, payment and mail APIs need. Remembered:
+                        later runs keep it until --php-network is given
   --harden-existing-mariadb
                         also harden a MariaDB that was already installed
                         (removes anonymous accounts and the test database,
@@ -305,6 +311,8 @@ parse_args() {
       --mask-php-fpm) OPT_MASK_PHPFPM=yes;;
       --no-mariadb) OPT_MARIADB=no; OPT_MARIADB_CLI=1;;
       --harden-existing-mariadb) OPT_HARDEN_EXISTING=yes;;
+      --php-network) OPT_PHP_NETWORK=yes;;
+      --no-php-network) OPT_PHP_NETWORK=no;;
       --fail2ban) OPT_FAIL2BAN=yes;;
       --no-fail2ban) OPT_FAIL2BAN=no;;
       --enable-epel) OPT_EPEL=yes;;
@@ -406,6 +414,7 @@ load_answers() {
       mail_antivirus) [ -n "$OPT_MAIL_ANTIVIRUS" ] || OPT_MAIL_ANTIVIRUS="$(yesno_value "$key" "$val")";;
       webmail) [ -n "$OPT_MAIL_WEBMAIL" ] || OPT_MAIL_WEBMAIL="$(yesno_value "$key" "$val")";;
       mail_resolver) [ -n "$OPT_MAIL_RESOLVER" ] || OPT_MAIL_RESOLVER="$(yesno_value "$key" "$val")";;
+      php_network) [ -n "$OPT_PHP_NETWORK" ] || OPT_PHP_NETWORK="$(yesno_value "$key" "$val")";;
       db_browser) [ -n "$OPT_DB_BROWSER" ] || OPT_DB_BROWSER="$(yesno_value "$key" "$val")";;
       db_browser_hostname) [ -n "$OPT_DB_BROWSER_HOSTNAME" ] || OPT_DB_BROWSER_HOSTNAME="$val";;
       allow_unsigned) [ -n "$OPT_ALLOW_UNSIGNED" ] || OPT_ALLOW_UNSIGNED="$(yesno_value "$key" "$val")";;
@@ -1259,6 +1268,21 @@ engine_env_block() {
 }
 
 # ------------------------------------------------------------------ stage: selinux
+# Customers' PHP connecting out (httpd_can_network_connect): yes unless
+# --no-php-network was given now or in an earlier run (php_network=no in the
+# choices file; the package's %post reads the same line).
+php_network_choice() {
+  if [ -n "$OPT_PHP_NETWORK" ]; then printf '%s' "$OPT_PHP_NETWORK"; return 0; fi
+  if grep -qsx 'php_network=no' "$CHOICES_FILE"; then echo no; else echo yes; fi
+}
+# Keep the choice before the engine package is installed (its %post reads it).
+remember_php_network() {
+  local c; c="$(php_network_choice)"
+  mkdir -p "$STATE_DIR"
+  if [ -r "$CHOICES_FILE" ]; then
+    { grep -v '^php_network=' "$CHOICES_FILE" || true; printf 'php_network=%s\n' "$c"; } >"$CHOICES_FILE.new" && mv -f "$CHOICES_FILE.new" "$CHOICES_FILE"
+  else printf 'php_network=%s\n' "$c" >"$CHOICES_FILE"; fi
+}
 stage_selinux() {
   local b cil=/usr/share/oxpanel/selinux/oxpanel.cil any=0
   if ! quiet selinuxenabled; then note "SELinux is not enabled; nothing to do"; return 0; fi
@@ -1269,6 +1293,14 @@ stage_selinux() {
     run setsebool -P httpd_enable_homedirs=on httpd_read_user_content=on httpd_unified=on || return 1
     changed "SELinux booleans httpd_enable_homedirs, httpd_read_user_content, httpd_unified set on"
   else note "SELinux booleans already on"; fi
+  if [ "$(php_network_choice)" = yes ]; then
+    if [ "$(getsebool httpd_can_network_connect 2>/dev/null | awk '{print $3}')" != on ]; then
+      run setsebool -P httpd_can_network_connect=on || return 1
+      changed "SELinux boolean httpd_can_network_connect set on: customers' PHP may connect out"
+    else note "customers' PHP may connect out (httpd_can_network_connect on)"; fi
+  else
+    note "httpd_can_network_connect left as it is ($(getsebool httpd_can_network_connect 2>/dev/null | awk '{print $3}'); --no-php-network, remembered; --php-network switches it on)"
+  fi
   [ -r "$cil" ] || die "$cil is missing (engine package not installed?)"
   if semodule -l 2>/dev/null | grep -Eq '^oxpanel([[:space:]]|$)'; then
     note "policy module oxpanel is loaded"
@@ -2443,6 +2475,13 @@ doctor() {
          "Best: reinstall the server with the plain AlmaLinux 9 image. Or switch it on and relabel every file (one long reboot):" \
          "grubby --update-kernel ALL --remove-args selinux; sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config; touch /.autorelabel; reboot";;
   esac
+  if [ "$mode" != Disabled ] && command -v getsebool >/dev/null; then
+    v="$(getsebool httpd_can_network_connect 2>/dev/null | awk '{print $3}')"
+    if [ "$v" = on ]; then ck_ok "customers' PHP may connect out (SELinux boolean httpd_can_network_connect on)"
+    elif [ "$(php_network_choice)" = no ]; then ck_ok "customers' PHP may not connect out (httpd_can_network_connect ${v:-off}; --no-php-network, left as it is)"
+    elif [ "$ours" -eq 1 ]; then ck_warn "customers' PHP cannot connect out (SELinux boolean httpd_can_network_connect ${v:-off})" "WordPress updates, plugins, payment and mail APIs fail. The installer of 0.5.4 and later switches it on: sudo oxpanel-update," "or now: setsebool -P httpd_can_network_connect on (keep it off: install.sh --no-php-network)."
+    else ck_ok "customers' PHP: the install lets it connect out (httpd_can_network_connect, now ${v:-off}; --no-php-network leaves it)"; fi
+  fi
   mem="$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)"
   need_mem=1024; v="the engine, Nginx, PHP and MariaDB"
   if [ "$mail_on" -eq 1 ]; then need_mem=2048; v="$v with email"; fi
@@ -2791,7 +2830,8 @@ enabled afterwards (fail2ban needs its updates). Disable it later with: dnf conf
   decide_mail
   decide_db_browser
   decide_public
-  say "decisions: fail2ban=${OPT_FAIL2BAN:-no} epel=${OPT_EPEL:-no} quota=${OPT_QUOTA:-no} reboot=${OPT_REBOOT:-no} mariadb=$OPT_MARIADB php=$OPT_PHP nodejs=$OPT_NODEJS dns=$(dns_wanted && echo yes || echo no) mail=$(mail_wanted && echo yes || echo no) db_browser=$(dbb_wanted && echo yes || echo no)$([ "$INTERACTIVE" -eq 1 ] && echo ' (interactive)' || echo ' (unattended)')"
+  remember_php_network
+  say "decisions: fail2ban=${OPT_FAIL2BAN:-no} epel=${OPT_EPEL:-no} quota=${OPT_QUOTA:-no} reboot=${OPT_REBOOT:-no} mariadb=$OPT_MARIADB php=$OPT_PHP php_network=$(php_network_choice) nodejs=$OPT_NODEJS dns=$(dns_wanted && echo yes || echo no) mail=$(mail_wanted && echo yes || echo no) db_browser=$(dbb_wanted && echo yes || echo no)$([ "$INTERACTIVE" -eq 1 ] && echo ' (interactive)' || echo ' (unattended)')"
 
   if ! installed php-fpm && [ ! -e "$STATE_DIR/php-fpm-installed-by-installer" ]; then : >"$STATE_DIR/php-fpm-installed-by-installer"; fi
   # The panel's name as the setup tool kept it before anything here changed
@@ -3002,7 +3042,7 @@ finish() {
   fi
   printf 'result=ok\nversion=%s\nchanges=%s\nwarnings=%s\nreboot_required=%s\nfinished=%s\n' "$(cur_version)" "$n" "$w" "$reboot" "$(date -u +%FT%TZ)" >"$STATE_DIR/status"
   # What a full run decided about the optional base components, for --update.
-  if [ -z "$OPT_ONLY" ]; then printf 'mariadb=%s\nphp=%s\nnodejs=%s\n' "$OPT_MARIADB" "$OPT_PHP" "$OPT_NODEJS" >"$CHOICES_FILE"; fi
+  if [ -z "$OPT_ONLY" ]; then printf 'mariadb=%s\nphp=%s\nnodejs=%s\nphp_network=%s\n' "$OPT_MARIADB" "$OPT_PHP" "$OPT_NODEJS" "$(php_network_choice)" >"$CHOICES_FILE"; fi
   if [ -n "$(repo_marker root)" ]; then
     say "Updates come from $(repo_marker root) (channel $(repo_marker channel)): sudo oxpanel-update   (oxpanel-update --check: only look)"
   fi

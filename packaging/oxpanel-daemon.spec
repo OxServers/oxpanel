@@ -128,6 +128,9 @@ install -d -m 0755 %{buildroot}%{_sysconfdir}/oxpanel/host-certificates.d
 # let a tenant's PHP (which runs in the web-server domain) write the tenant's own
 # site (uploads, caches). File ownership still decides whose files those are.
 if /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/setsebool -P httpd_enable_homedirs=on httpd_read_user_content=on httpd_unified=on || :; fi
+# Customers' PHP may open connections out (updates, payment and mail APIs),
+# unless the operator chose install.sh --no-php-network (remembered there).
+if /usr/sbin/selinuxenabled 2>/dev/null && ! grep -qsx 'php_network=no' /var/lib/oxpanel-installer/choices; then /usr/sbin/setsebool -P httpd_can_network_connect=on || :; fi
 
 # The domain tenant applications run in, and the label of their socket directories.
 if /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/semodule -i %{_datadir}/oxpanel/selinux/oxpanel.cil || :; fi
@@ -208,6 +211,11 @@ if [ "$1" -eq 0 ] && /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/semodu
 - install.sh --check asks each nameserver of /etc/resolv.conf (Network):
   all answer, [!] with the dead ones and how to remove them, or [✗] when
   none answers. The installer itself warns and goes on.
+- Customers' PHP may open connections out: the installer and the package
+  switch the SELinux boolean httpd_can_network_connect on (WordPress
+  updates, payment and mail APIs). install.sh --no-php-network leaves it as
+  it is and is remembered (php_network=no); --php-network switches it on
+  again. install.sh --check reports it.
 - install.sh --check: "port 80 is held by …: the installer stops" (one pair
   of parentheses).
 - serde 1.0.230 (1.0.229 was withdrawn by its authors).

@@ -53,7 +53,7 @@ not touch an account, unit or Nginx file it has no record for.
 | Init | systemd (cgroups v2, the default on EL9). |
 | Web server | `nginx` from AppStream, with the stock `/etc/nginx/nginx.conf` (it must `include /etc/nginx/conf.d/*.conf;`, which the stock file does). |
 | Tools | `shadow-utils` (useradd/userdel), `util-linux` (setpriv), `acl` (setfacl), `coreutils` (mkdir, du), `policycoreutils` (restorecon); on SELinux-enabled hosts also `policycoreutils-python-utils` (semanage) and `libselinux-utils` (selinuxenabled). The RPM pulls all of these in. |
-| SELinux | Enforcing is supported and is the target; the daemon detects it at start-up and labels tenant content accordingly. The booleans `httpd_enable_homedirs` and `httpd_read_user_content` must be on (the RPM sets them; the source install block sets them), because document roots live under tenant homes. |
+| SELinux | Enforcing is supported and is the target; the daemon detects it at start-up and labels tenant content accordingly. The booleans `httpd_enable_homedirs` and `httpd_read_user_content` must be on (the RPM sets them; the source install block sets them), because document roots live under tenant homes. `httpd_can_network_connect` lets customers' PHP (which runs in the web server's domain) open connections out: WordPress updates and plugins, payment and mail APIs, a database elsewhere. The installer and the RPM switch it on (engine 0.5.4); `install.sh --no-php-network` leaves it as it is. |
 | Network | None for the daemon: the API is a local UNIX socket and the daemon has no network access at all under its unit. Only the ACME client (`oxpanel-acme`, run in a transient unit) connects out, to the certificate authority over HTTPS. The engine's checks (mail records, reverse DNS, a domain's delegation) ask the resolvers of `/etc/resolv.conf`, each in turn until one answers: keep only working ones there (§10, "The panel says a name does not resolve, but DNS is correct"). |
 | Ports | Nginx on 80, and on 443 for sites with a certificate. OxPanel does not manage the firewall: open both (`sudo firewall-cmd --permanent --add-service=http --add-service=https && sudo firewall-cmd --reload`). ACME HTTP-01 validation needs port 80 reachable from the internet. |
 | SFTP (optional) | `openssh-server` with the stock `/etc/ssh/sshd_config`, which includes `/etc/ssh/sshd_config.d/*.conf` (the AlmaLinux default). OxPanel adds one drop-in there and never edits `sshd_config`. Without sshd, `host info` shows `sftp=false` and adding a key is refused. |
@@ -256,6 +256,7 @@ System
   [✓] running as root
   [✓] AlmaLinux 9.8 (Olive Jaguar), x86_64
   [✓] SELinux: Enforcing
+  [✓] customers' PHP: the install lets it connect out (httpd_can_network_connect, now off; --no-php-network leaves it)
   [✓] memory: 3911 MB
   [✓] free space on /var: 18200 MB
   [✓] systemd with cgroup v2
@@ -666,7 +667,7 @@ whether it changed anything. The manual equivalent is in the section named.
 | preflight | root, AlmaLinux 9, x86_64, SELinux mode, 2 GiB free on `/var`; asks each resolver of `/etc/resolv.conf` and warns (and goes on) when one does not answer; stops if Apache `httpd` is enabled/running or something other than Nginx owns port 80 (`--force` overrides); notes an existing Nginx `default_server` and turns the engine's own off; checks the signature and checksum of every OxPanel package of the run (above) | §2 |
 | nodejs | enables the `nodejs:22` module stream, installs `nodejs` and `npm` (an older Node.js already installed is left alone unless `--switch-nodejs`) | §3.2 |
 | engine | `dnf install` of the RPM (an upgrade if one is installed; never a downgrade), plus `openssh-server` and `xfsprogs` | §3.1 |
-| selinux | the booleans `httpd_enable_homedirs`, `httpd_read_user_content`, `httpd_unified`; loads the `oxpanel` policy module | §3.2 |
+| selinux | the booleans `httpd_enable_homedirs`, `httpd_read_user_content`, `httpd_unified`; `httpd_can_network_connect` (customers' PHP may connect out) unless `--no-php-network` (answers file `php_network=no`), which leaves it as it is and is remembered in `/var/lib/oxpanel-installer/choices` until `--php-network`; loads the `oxpanel` policy module | §3.2 |
 | nginx | `nginx -t`, then enable and start | §3.1 |
 | mariadb | installs `mariadb-server`, starts it, removes anonymous accounts and the `test` database, writes `/etc/my.cnf.d/oxpanel-local.cnf` (`skip-networking`), restarts; checks there is no listener on 3306. **An already-installed MariaDB is left exactly as it is** (`--harden-existing-mariadb` to harden it) | §3.5 |
 | php | `php-fpm`, `php-cli` (scheduled PHP tasks) and `php-mysqlnd`; masks the shared `php-fpm.service` unless it is running (then it warns; `--mask-php-fpm`) | §9 (PHP) |
@@ -691,7 +692,7 @@ one can be answered on the command line or in an answers file (`--answers FILE`,
 lines `key=value`, `#` comments; the keys are `fail2ban`, `epel`, `quota`, `reboot`,
 `mariadb`, `php`, `nodejs`, `ignore_ip`, `home_base`, `panel_rpm`, `panel_account`,
 `panel_scopes`, `harden_existing_mariadb`, `mask_php_fpm`, `switch_nodejs`,
-`public_ipv4`, `public_ipv6`, `allow_unsigned`, and those of DNS hosting and email below; options on
+`public_ipv4`, `public_ipv6`, `allow_unsigned`, `php_network`, and those of DNS hosting and email below; options on
 the command line win). `--yes` (or running without a terminal) asks nothing and
 takes the safe defaults: **no EPEL, no fail2ban, no change of the boot
 configuration, no reboot**, nothing destructive.
@@ -934,6 +935,17 @@ sudo systemctl enable --now nginx
 sudo systemctl enable --now oxpanel-daemon
 ```
 
+The package switches on the SELinux booleans the sites need (§2), and from 0.5.4
+also `httpd_can_network_connect`, so customers' PHP may connect out, on every
+install and upgrade. To keep customers' PHP off the network on a server installed
+from the RPM alone, switch it off and record that choice where the package and the
+installer read it:
+
+```sh
+sudo setsebool -P httpd_can_network_connect off
+sudo mkdir -p /var/lib/oxpanel-installer && echo php_network=no | sudo tee -a /var/lib/oxpanel-installer/choices
+```
+
 The package installs:
 
 | Path | Purpose |
@@ -951,8 +963,9 @@ The package installs:
 ```sh
 sudo dnf module enable -y nodejs:22        # Node.js applications need version 22 or newer
 sudo dnf install -y gcc git nginx shadow-utils util-linux acl policycoreutils policycoreutils-python-utils libselinux-utils logrotate tar gzip openssl ca-certificates php-fpm php-cli nodejs npm
-# SELinux: sites live under tenant homes, so the web server must be allowed to traverse and read them.
-if sudo selinuxenabled; then sudo setsebool -P httpd_enable_homedirs=on httpd_read_user_content=on httpd_unified=on; fi
+# SELinux: sites live under tenant homes, so the web server must be allowed to traverse and read them;
+# customers' PHP (the web server's domain) may connect out (updates, payment and mail APIs).
+if sudo selinuxenabled; then sudo setsebool -P httpd_enable_homedirs=on httpd_read_user_content=on httpd_unified=on httpd_can_network_connect=on; fi
 curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal && source ~/.cargo/env
 
 git clone https://github.com/OxServers/oxpanel.git && cd oxpanel
@@ -2780,6 +2793,7 @@ in the application's `.env`: MariaDB listens on its socket only.
 | `InvalidArgument: the DNS server rejected the zone: …` | BIND's own checker refused the change (its words follow, e.g. an MX pointing at a name of the zone without an address); nothing was changed or reloaded. |
 | `FailedPrecondition: the parent zone still publishes a DS record …` | DNSSEC can only be switched off after the DS is removed at the registrar and has expired from caches (§9.2). |
 | The panel says a name does not resolve, or "the server's resolvers do not answer", although DNS is correct | A dead `nameserver` in `/etc/resolv.conf`: see "The panel says a name does not resolve, but DNS is correct" below. |
+| A customer's WordPress cannot update or install plugins; PHP's `curl`/`fsockopen` fails with "Permission denied" | SELinux denies customers' PHP connections out: `getsebool httpd_can_network_connect` says `off`. Switch it on: `sudo setsebool -P httpd_can_network_connect on` (or `sudo oxpanel-update`, which does it unless the server was installed with `--no-php-network`). `ausearch -m avc -ts recent` shows the denials (`name_connect`, `comm=php-fpm`). |
 | SFTP connection is closed before authentication | OpenSSH 9.8+ (AlmaLinux 9.8 ships 9.9) briefly blocks an address after repeated failed logins (`PerSourcePenalties`); it lifts by itself. This applies to the host's whole sshd, not only tenants. |
 
 ### The panel says a name does not resolve, but DNS is correct
@@ -2883,6 +2897,7 @@ Phases: **05** (`ROOTFS=ext4`) the root file system becomes ext4, then a reboot 
 **24** one-click apps: the fixture "WordPress" release installed for real from a `file://` source (SHA-1, unpacking and php-cli as the account, database), served by Nginx and PHP-FPM, its login checked; list, reset, automatic updates, refusals, removal into the trash, the account's quota exhausted during the unpacking; one real download from wordpress.org, SKIPPED visibly when the VM cannot reach it ·
 **26** a Laravel-shaped site (site fixes, §9.8): the document root is `public/`, the application one level up; PHP-FPM reads it and writes `storage/` and `bootstrap/cache/`, every request goes through `public/index.php`, `php artisan` runs as the account from a task on the minute, files written by either side stay usable by the other, zero AVC denials ·
 **30** SELinux: enforcing, docroot labels, `semanage` rule lifecycle, site serves, **zero AVC denials** ·
+**35** (rpm and installer modes, after 30) customers' PHP connecting out under enforcing: from a customer's PHP page HTTPS on 443 (a TLS handshake), a non-standard port, an SMTP greeting, a database port and `mail()`, to listeners on the VM's own address; all work as installed (`httpd_can_network_connect` on); `--no-php-network` leaves the boolean off, the connections out are denied (only `php-fpm` `name_connect` denials, counted) while `mail()` still works; a later run remembers the choice; `--php-network` switches it on; `--check` reports each state ·
 **40** sandbox: private network/UTS/mount namespaces, seccomp, capability bounding set, read-only `/usr` ·
 **50** `systemctl restart`, `SIGKILL` + auto-restart, a record forced back to `provisioning` is resumed with exactly one `useradd` ·
 **60** reboot with two tenants and two sites; everything must come back ·
@@ -3231,18 +3246,25 @@ The acceptance rig proves the update from 0.5.2 from its folder
 (`INSTALL=repo-upgrade OLD_REF=v0.5.2 OLD_FROM=bundle|repo`), and the panel added
 later (`INSTALL=repo-panel-later`).
 
-**0.5.3 to 0.5.4** corrects the engine's DNS checks. The engine asked only the first `nameserver` of `/etc/resolv.conf`;
+**0.5.3 to 0.5.4** corrects the engine's DNS checks and lets customers' PHP
+connect out. The engine asked only the first `nameserver` of `/etc/resolv.conf`;
 on a server whose first one does not answer (a provider image's leftover), the
 mail checks said the mail name did not resolve and the reverse-DNS warning
 appeared although DNS was right. Now it asks each in turn (at most three, as the
 system does) and, when none answers, says that the server's resolvers do not
 answer, naming them (§10, "The panel says a name does not resolve, but DNS is
 correct"). `install.sh --check` asks each resolver and names a dead one, and the
-installer warns about it. Update as usual (`sudo oxpanel-update`, or `sudo
-./install.sh --yes` in the 0.5.4 folder): there is nothing to do by hand. The
-`--check` port-80 line reads `port 80 is held by httpd (httpd.service): the
-installer stops`. It also brings serde 1.0.230 (the version before was withdrawn
-by its authors). The acceptance rig proves it on an enforcing VM (phase 19) and the update
+installer warns about it. Customers' PHP runs in the web server's SELinux domain,
+where connections out were denied (WordPress updates and plugins, payment and mail
+APIs, a database on another server); the installer and the package now switch
+`httpd_can_network_connect` on, unless `--no-php-network` (remembered; see the
+stage table in §3.0). Update as usual (`sudo oxpanel-update`, or `sudo ./install.sh
+--yes` in the 0.5.4 folder): there is nothing to do by hand. On a server you do not
+update yet, the same by hand: `sudo setsebool -P httpd_can_network_connect on`.
+`install.sh --check` on an installed server says whether it is on. Its port-80 line
+reads `port 80 is held by httpd (httpd.service): the installer stops`. It also
+brings serde 1.0.230 (the version before was withdrawn by its authors). The
+acceptance rig proves both on an enforcing VM (phases 19 and 35) and the update
 from 0.5.3 (`INSTALL=upgrade OLD_REF=v0.5.3`, `INSTALL=repo-upgrade OLD_REF=v0.5.3`).
 
 **Uninstall the engine, keep the tenants:** `sudo ./install.sh --uninstall` (on a server

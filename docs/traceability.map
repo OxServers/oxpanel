@@ -196,6 +196,9 @@
   sh tests-integration/run-inside.sh switching PHP off removes the pool
   sh tests-acceptance/phases/60-reboot-post.sh PHP pool came back by itself after reboot
 [PHP (per-tenant PHP-FPM)] SELinux
+  sh tests-acceptance/phases/35-php-network.sh as installed: $k works
+  sh tests-acceptance/phases/35-php-network.sh off: a non-standard port is denied
+  sh tests-acceptance/phases/35-php-network.sh --php-network switches it on
   sh tests-integration/run-inside.sh PHP runs as the tenant, confined by open_basedir
   sh tests-acceptance/phases/70-soak.sh zero AVC denials
 [PHP (per-tenant PHP-FPM)] Reconciliation
