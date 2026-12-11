@@ -31,9 +31,10 @@ pub struct DnsConfig {
     pub default_ttl: u32,
     /// `OXPANEL_DNS_NEGATIVE_TTL`: how long "no such name" is cached (SOA minimum).
     pub negative_ttl: u32,
-    /// `OXPANEL_DNS_CHECK_RESOLVER`: the resolver the delegation and DS
-    /// checks ask (`address` or `address:port`); default: the first
-    /// `nameserver` of `/etc/resolv.conf`.
+    /// `OXPANEL_DNS_CHECK_RESOLVER`: the resolver the delegation, DS and
+    /// mail checks ask (`address` or `address:port`), the only one asked;
+    /// default: every `nameserver` of `/etc/resolv.conf` in turn until one
+    /// answers ([`super::probe::Resolvers`]).
     pub check_resolver: Option<SocketAddr>,
     /// `OXPANEL_DNS_MAX_ZONES`: zones per tenant.
     pub max_zones: u32,

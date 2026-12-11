@@ -2172,3 +2172,69 @@ async fn rspamd_is_restarted_when_its_listeners_change_and_reloaded_otherwise() 
     }
     assert!(rspamd_calls(&h).is_empty());
 }
+
+#[tokio::test]
+async fn when_no_resolver_answers_the_checks_say_so_instead_of_blaming_the_names() {
+    let h = harness().await;
+    h.domain().await;
+    let host = h.cfg().hostname.clone().unwrap();
+    // The probe's line when every nameserver of /etc/resolv.conf failed.
+    let down = format!(
+        "fail {} (2 tried, the nameserver lines of /etc/resolv.conf): no answer from 10.0.2.3:53 within 2000 ms; no answer from 192.0.2.9:53 within 2000 ms",
+        crate::dns::probe::RESOLVERS_DOWN
+    );
+    for (name, t) in [
+        ("example.test", "MX"),
+        ("example.test", "TXT"),
+        ("_dmarc.example.test", "TXT"),
+        (host.as_str(), "A"),
+    ] {
+        h.sys.set_dns_resolver(name, t, &down);
+    }
+    let checks = h.mail.check("example.test").await.unwrap();
+    let rev = checks.iter().find(|c| c.name == "reverse_dns").unwrap();
+    assert_eq!(rev.status, CheckStatus::Warn, "{rev:?}");
+    assert!(
+        rev.detail.contains("resolvers do not answer")
+            && rev.detail.contains("10.0.2.3:53")
+            && rev.detail.contains("/etc/resolv.conf")
+            && !rev.detail.contains("does not resolve to an address"),
+        "{rev:?}"
+    );
+    for n in ["mx", "spf", "dmarc"] {
+        let c = checks.iter().find(|c| c.name == n).unwrap();
+        assert!(
+            c.status == CheckStatus::Warn && c.detail.contains("resolvers do not answer"),
+            "{c:?}"
+        );
+    }
+    // The host checks behind GetMailHost warn the same way.
+    let c = hostcheck::refresh(&h.ctx, &host).await.unwrap();
+    assert!(
+        c.reverse_dns
+            .as_deref()
+            .is_some_and(|w| w.contains("resolvers do not answer")),
+        "{c:?}"
+    );
+    // A resolver that answers that the name has no address: that is the name.
+    h.sys.set_dns_resolver(host.as_str(), "A", "ok NXDOMAIN 0");
+    let checks = h.mail.check("example.test").await.unwrap();
+    let rev = checks.iter().find(|c| c.name == "reverse_dns").unwrap();
+    assert_eq!(
+        (rev.status, rev.detail.clone()),
+        (
+            CheckStatus::Fail,
+            format!("{host} does not resolve to an address")
+        )
+    );
+    // Any other failure (one explicit resolver that timed out) stays unknown.
+    h.sys.set_dns_resolver(
+        host.as_str(),
+        "A",
+        "fail no answer from 192.0.2.53:53 within 2000 ms",
+    );
+    let checks = h.mail.check("example.test").await.unwrap();
+    let rev = checks.iter().find(|c| c.name == "reverse_dns").unwrap();
+    assert_eq!(rev.status, CheckStatus::Unknown, "{rev:?}");
+    assert!(rev.detail.contains("192.0.2.53:53"), "{rev:?}");
+}

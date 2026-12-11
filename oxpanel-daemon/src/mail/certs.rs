@@ -192,6 +192,42 @@ pub(super) fn answer(o: Option<&Outcome>) -> Option<&probe::Answer> {
     }
 }
 
+/// Why `o` is not an answer (for "could not be looked up: …").
+pub(super) fn why_not(o: Option<&Outcome>) -> String {
+    match o {
+        Some(Outcome::Failed(why)) => why.clone(),
+        Some(Outcome::Answer(a)) => format!("the resolver answered {}", wire::rcode_name(a.rcode)),
+        None => "no answer from the probe".to_owned(),
+    }
+}
+
+/// No resolver of the host answered: a fault of this server, not of the name.
+fn resolvers_down(o: Option<&Outcome>) -> bool {
+    matches!(o, Some(Outcome::Failed(why)) if why.starts_with(probe::RESOLVERS_DOWN))
+}
+
+/// The check that could not be made because of `o`: a warning that names
+/// the resolvers when none of them answers (the lookups of this server are
+/// broken, see the handbook), otherwise unknown.
+fn not_looked_up(name: &'static str, what: &str, o: Option<&Outcome>) -> Check {
+    if resolvers_down(o) {
+        check(
+            name,
+            CheckStatus::Warn,
+            format!(
+                "{what} could not be looked up: {}; correct /etc/resolv.conf on this server (handbook: \"The panel says a name does not resolve, but DNS is correct\")",
+                why_not(o)
+            ),
+        )
+    } else {
+        check(
+            name,
+            CheckStatus::Unknown,
+            format!("{what} could not be looked up: {}", why_not(o)),
+        )
+    }
+}
+
 fn check(name: &'static str, status: CheckStatus, detail: impl Into<String>) -> Check {
     Check {
         name,
@@ -257,8 +293,8 @@ pub async fn deliverability(
     }
     let out = probe::run(ctx, &qs).await?;
     let mut checks = vec![
-        mx_check(rec, host, answer(out.first())),
-        spf_check(rec, host, answer(out.get(1))),
+        mx_check(rec, host, out.first()),
+        spf_check(rec, host, out.get(1)),
     ];
     checks.push(match (rec.mode, &rec.dkim, answer(out.get(4))) {
         (MailMode::Local, Some(k), Some(a)) => {
@@ -269,7 +305,7 @@ pub async fn deliverability(
                 check("dkim", CheckStatus::Fail, format!("{}._domainkey.{d} does not publish the signing key: create the TXT record \"{want}\"", k.selector))
             }
         }
-        (MailMode::Local, _, None) => check("dkim", CheckStatus::Unknown, "the DKIM record could not be looked up"),
+        (MailMode::Local, _, None) => not_looked_up("dkim", "the DKIM record", out.get(4)),
         _ => check("dkim", CheckStatus::Unknown, "the domain's mail is not sent from here"),
     });
     checks.push(match answer(out.get(2)) {
@@ -284,23 +320,15 @@ pub async fn deliverability(
                 records::DMARC_TXT
             ),
         ),
-        None => check(
-            "dmarc",
-            CheckStatus::Unknown,
-            "the DMARC record could not be looked up",
-        ),
+        None => not_looked_up("dmarc", "the DMARC record", out.get(2)),
     });
-    checks.push(reverse_check(ctx, host, answer(out.get(3))).await?);
+    checks.push(reverse_check(ctx, host, out.get(3)).await?);
     Ok(checks)
 }
 
-fn mx_check(rec: &MailDomainRecord, host: &Domain, a: Option<&probe::Answer>) -> Check {
-    let Some(a) = a else {
-        return check(
-            "mx",
-            CheckStatus::Unknown,
-            "the MX records could not be looked up",
-        );
+fn mx_check(rec: &MailDomainRecord, host: &Domain, o: Option<&Outcome>) -> Check {
+    let Some(a) = answer(o) else {
+        return not_looked_up("mx", "the MX records", o);
     };
     let seen: Vec<String> = a.mx.iter().map(|(_, n)| n.clone()).collect();
     let want: Vec<String> = records::required(rec, host, now_unix())
@@ -341,13 +369,9 @@ fn mx_check(rec: &MailDomainRecord, host: &Domain, a: Option<&probe::Answer>) ->
     }
 }
 
-fn spf_check(rec: &MailDomainRecord, host: &Domain, a: Option<&probe::Answer>) -> Check {
-    let Some(a) = a else {
-        return check(
-            "spf",
-            CheckStatus::Unknown,
-            "the SPF record could not be looked up",
-        );
+fn spf_check(rec: &MailDomainRecord, host: &Domain, o: Option<&Outcome>) -> Check {
+    let Some(a) = answer(o) else {
+        return not_looked_up("spf", "the SPF record", o);
     };
     let spf: Vec<&String> = a.txt.iter().filter(|t| t.starts_with("v=spf1")).collect();
     match spf.as_slice() {
@@ -375,12 +399,18 @@ fn spf_check(rec: &MailDomainRecord, host: &Domain, a: Option<&probe::Answer>) -
     }
 }
 
-pub(super) async fn reverse_check(
-    ctx: &Ctx,
-    host: &Domain,
-    a: Option<&probe::Answer>,
-) -> Result<Check> {
-    let Some(addr) = a.and_then(|a| a.addrs.first()).cloned() else {
+/// The reverse name of `host`'s address, from `o` (its A question). The
+/// name "does not resolve" only when a resolver said so; when no resolver
+/// answered, the check says that instead.
+pub(super) async fn reverse_check(ctx: &Ctx, host: &Domain, o: Option<&Outcome>) -> Result<Check> {
+    let Some(a) = answer(o) else {
+        return Ok(not_looked_up(
+            "reverse_dns",
+            &format!("the address of {host}"),
+            o,
+        ));
+    };
+    let Some(addr) = a.addrs.first().cloned() else {
         return Ok(check(
             "reverse_dns",
             CheckStatus::Fail,
@@ -405,7 +435,7 @@ pub(super) async fn reverse_check(
                 if a.ptr.is_empty() { "missing".to_owned() } else { a.ptr.join(", ") }
             ),
         ),
-        None => check("reverse_dns", CheckStatus::Unknown, "the reverse name could not be looked up"),
+        None => not_looked_up("reverse_dns", &format!("the reverse name of {addr}"), out.first()),
     })
 }
 

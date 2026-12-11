@@ -83,7 +83,7 @@ case "$INSTALL" in
     check "not ready (exit $rc), counted on the last line" bash -c "test $rc = 1 && tail -1 check-bad.log | grep -Eq '^CHECK: not ready: [0-9]+ problems?, [0-9]+ warnings?\$'"
     check "plain ASCII marks without a UTF-8 locale" bash -c "grep -q '^  \[XX\] ' check-bad.log && grep -q '^  \[ok\] ' check-bad.log && ! grep -q '✓' check-bad.log"
     check "[XX] Apache httpd running (the installer stops), with what to do" bash -c "grep -q '^  \[XX\] Apache httpd is enabled or running (the installer stops)' check-bad.log && grep -A1 'Apache httpd is enabled' check-bad.log | grep -q 'systemctl disable --now httpd'"
-    check "[XX] port 80 held by httpd, named with its unit" grep -q '^  \[XX\] port 80 is held by httpd (httpd.service) (the installer stops)' check-bad.log
+    check "[XX] port 80 held by httpd, named with its unit" grep -q '^  \[XX\] port 80 is held by httpd (httpd.service): the installer stops' check-bad.log
     check "[XX] port 25 held by another program (with --mail)" grep -q '^  \[XX\] mail ports in use by other programs: port 25: python3 (oxacc-p25.service)' check-bad.log
     check "[XX] the database browser's name does not resolve" grep -q "^  \[XX\] the database browser's name nosuch.oxacc.invalid does not resolve" check-bad.log
     check "[!!] SELinux permissive" grep -q '^  \[!!\] SELinux is Permissive' check-bad.log

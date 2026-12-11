@@ -7,7 +7,8 @@
 //! which a dashboard polls, only reads the cache and starts a refresh in
 //! the background when it is missing, stale or about another host name.
 //! A check that could not be made gives no warning (unknown is not a
-//! fault of the host).
+//! fault of the host), except when none of the host's resolvers answers:
+//! that is the host's fault, and the reverse-DNS warning says so.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -79,7 +80,7 @@ pub async fn refresh(ctx: &Ctx, host: &Domain) -> Result<HostChecks> {
         qs.push(certs::q(t.as_str(), wire::TYPE_A));
     }
     let out = probe::run(ctx, &qs).await?;
-    let rev = certs::reverse_check(ctx, host, certs::answer(out.first())).await?;
+    let rev = certs::reverse_check(ctx, host, out.first()).await?;
     let reverse_dns =
         matches!(rev.status, CheckStatus::Warn | CheckStatus::Fail).then_some(rev.detail);
     let mut port25 = None;

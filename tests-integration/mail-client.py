@@ -340,6 +340,82 @@ def authority(args):
         sock.sendto(reply, peer)
 
 
+def _dns_question(data):
+    """(id, flags, name, qtype, question bytes) of a query, or None."""
+    import struct
+    if len(data) < 12:
+        return None
+    qid, flags, qd = struct.unpack(">HHH", data[:6])
+    i, labels = 12, []
+    while i < len(data) and data[i] != 0:
+        n = data[i]
+        labels.append(data[i + 1 : i + 1 + n].decode("ascii", "replace"))
+        i += 1 + n
+    i += 1
+    if qd != 1 or i + 4 > len(data):
+        return None
+    qtype = struct.unpack(">H", data[i : i + 2])[0]
+    return qid, flags, ".".join(labels).lower(), qtype, data[12 : i + 4]
+
+
+def resolver(args):
+    """A recursive resolver as far as the engine can tell, on ADDR:53:
+    answers A for each NAME=IPV4 given (and PTR for the address back to the
+    name), NOERROR without records for other names in ZONE, REFUSED for the
+    rest (the next resolver of /etc/resolv.conf then answers those). Only
+    the loopback: nothing leaves the host."""
+    import socket
+    import struct
+    addr, zone, logfile, *pairs = args
+    zone = zone.lower().rstrip(".")
+    a_recs, ptr_recs = {}, {}
+    for p in pairs:
+        name, ip = p.split("=", 1)
+        a_recs[name.lower()] = bytes(int(o) for o in ip.split("."))
+        # The first name given for an address is its reverse name.
+        ptr_recs.setdefault(".".join(reversed(ip.split("."))) + ".in-addr.arpa", name.lower())
+    host, _, port = addr.partition(":")
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind((host, int(port or 53)))
+    log = open(logfile, "a", buffering=1)
+    while True:
+        data, peer = sock.recvfrom(4096)
+        q = _dns_question(data)
+        if q is None:
+            continue
+        qid, flags, name, qtype, question = q
+        log.write(f"{name} {qtype}\n")
+        answers, count, rcode = b"", 0, 0
+        if name in a_recs and qtype == 1:
+            answers = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 60, 4) + a_recs[name]
+            count = 1
+        elif name in ptr_recs and qtype == 12:
+            rdata = b"".join(bytes([len(l)]) + l.encode() for l in ptr_recs[name].split(".")) + b"\x00"
+            answers = b"\xc0\x0c" + struct.pack(">HHIH", 12, 1, 60, len(rdata)) + rdata
+            count = 1
+        elif not (name == "" or name == zone or name.endswith("." + zone) or name in ptr_recs):
+            rcode = 5  # (the root's NS, which install.sh --check asks, is NOERROR)
+        # QR, RA, RD copied, rcode
+        rflags = 0x8080 | (flags & 0x0100) | rcode
+        sock.sendto(struct.pack(">HHHHHH", qid, rflags, 1, count, 0, 0) + question + answers, peer)
+
+
+def blackhole(args):
+    """Receives DNS questions on ADDR:53 and never answers (a dead resolver
+    that times out, as a leftover address of a provider's image does);
+    counts them in LOG."""
+    import socket
+    addr, logfile = args
+    host, _, port = addr.partition(":")
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind((host, int(port or 53)))
+    log = open(logfile, "a", buffering=1)
+    while True:
+        data, _ = sock.recvfrom(4096)
+        q = _dns_question(data)
+        log.write(f"{q[2] if q else '?'} {q[3] if q else 0}\n")
+
+
 def main():
     cmd, args = sys.argv[1], sys.argv[2:]
     return {
@@ -352,6 +428,8 @@ def main():
         "auth-before-tls": auth_before_tls,
         "dkim-verify": dkim_verify,
         "authority": authority,
+        "resolver": resolver,
+        "blackhole": blackhole,
     }[cmd](args)
 
 

@@ -1283,7 +1283,12 @@ async fn check(ctx: &Ctx, rec: &ZoneRecord) -> Result<ZoneCheck> {
             .unwrap_or(Outcome::Failed("missing".into()))
     };
     let ours: BTreeSet<String> = cfg.nameservers.iter().map(ToString::to_string).collect();
-    let (delegation, seen) = match get(0) {
+    let first = get(0);
+    let unknown_why = match &first {
+        Outcome::Failed(why) => why.clone(),
+        Outcome::Answer(a) => format!("the resolver answered {}", wire::rcode_name(a.rcode)),
+    };
+    let (delegation, seen) = match first {
         Outcome::Answer(a) if a.rcode == 3 => (Delegation::NotFound, Vec::new()),
         Outcome::Answer(a) if a.rcode == 0 && !a.ns.is_empty() => {
             let seen: BTreeSet<String> = a.ns.iter().cloned().collect();
@@ -1343,7 +1348,7 @@ async fn check(ctx: &Ctx, rec: &ZoneRecord) -> Result<ZoneCheck> {
     }
     Ok(ZoneCheck {
         zone: name.clone(),
-        guidance: guidance(delegation, &name, cfg, &seen),
+        guidance: guidance(delegation, &name, cfg, &seen, &unknown_why),
         delegation,
         nameservers_seen: seen,
         ds_at_parent,
@@ -1353,7 +1358,8 @@ async fn check(ctx: &Ctx, rec: &ZoneRecord) -> Result<ZoneCheck> {
     })
 }
 
-fn guidance(d: Delegation, zone: &str, cfg: &DnsConfig, seen: &[String]) -> String {
+/// What to do about `d`; `why` says why the delegation is unknown.
+fn guidance(d: Delegation, zone: &str, cfg: &DnsConfig, seen: &[String], why: &str) -> String {
     let ns = cfg
         .nameservers
         .iter()
@@ -1365,7 +1371,7 @@ fn guidance(d: Delegation, zone: &str, cfg: &DnsConfig, seen: &[String]) -> Stri
         Delegation::Partial => format!("{zone} is delegated to {} — not exactly to {ns}. At the registrar, set the domain's name servers to {ns} and nothing else.", seen.join(", ")),
         Delegation::Elsewhere => format!("{zone} is delegated to {}, not to this host: the records here are not used. At the registrar, set the domain's name servers to {ns}, or keep the DNS where it is and opt the site out of DNS hosting.", seen.join(", ")),
         Delegation::NotFound => format!("{zone} does not exist in the public DNS: register it, or check its spelling, then set its name servers to {ns} at the registrar."),
-        Delegation::Unknown => format!("the public delegation of {zone} could not be checked from this host (no resolver answered); the zone is served here regardless."),
+        Delegation::Unknown => format!("the public delegation of {zone} could not be checked from this host ({why}); the zone is served here regardless."),
     }
 }
 

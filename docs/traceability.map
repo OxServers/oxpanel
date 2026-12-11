@@ -879,6 +879,9 @@
   sh tests-integration/run-inside.sh the DKIM signature verifies against the domain's key
   sh tests-acceptance/phases/18-mail.sh the DKIM signature verifies
 [Email] Mail DNS records
+  unit mail/tests when_no_resolver_answers_the_checks_say_so_instead_of_blaming_the_names
+  unit dns/probe a_dead_first_resolver_is_passed_over_and_waited_for_once_per_run
+  sh tests-acceptance/phases/19-resolvers.sh the mail check still sees the reverse name
   unit mail/records each_mode_gets_exactly_its_records
   unit mail/tests mail_records_are_protected_records_of_the_hosted_zone
   unit mail/certs reverse_names_are_built_for_both_families
@@ -989,6 +992,8 @@
   sh tests-acceptance/phases/10-install.sh rpm -V is clean
   sh tests-acceptance/phases/10-install.sh socket is root:oxpanel 0660
 [Operations] Server check before installing
+  sh tests-acceptance/phases/19-resolvers.sh --check: [!] names the dead one and the ones that answer
+  sh tests-acceptance/phases/19-resolvers.sh --check: [✗] no resolver answers, each named with what happened
   sh tests-acceptance/phases/10-install.sh --check with every option: ready
   sh tests-acceptance/phases/10-install.sh it reports under every heading
   sh tests-acceptance/phases/10-install.sh names only in /etc/hosts are a warning that says so

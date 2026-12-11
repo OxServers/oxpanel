@@ -23,7 +23,10 @@
 //! secret is never an argument and never readable by anyone but this unit.
 //!
 //! `--mode precheck` asks no certificate authority at all: for every
-//! `--domain` it checks that the name resolves and that every address it
+//! `--domain` it checks that the name resolves (through the C library, which
+//! asks every `nameserver` of /etc/resolv.conf in turn; when they do not
+//! answer at all, the reason says so and the remaining names are skipped
+//! with it instead of each waiting as long) and that every address it
 //! resolves to serves a probe file published under the challenge path, the
 //! way the authority would fetch it. It writes one line per name to `--out`:
 //! `ok <name>` or `skip <name> <reason>`. The daemon orders only names that
@@ -71,6 +74,14 @@ const PROBE_ATTEMPTS: u32 = 3;
 const PROBE_RETRY: Duration = Duration::from_secs(2);
 const PROBE_MAX_ADDRESSES: usize = 4;
 const PROBE_MAX_RESPONSE: u64 = 16 * 1024;
+const RESOLV_CONF: &str = "/etc/resolv.conf";
+/// A failed lookup that took this long waited for resolvers that never
+/// answered (the C library waits 5 s per resolver; a SERVFAIL comes back
+/// at once).
+const LOOKUP_TIMED_OUT: Duration = Duration::from_secs(4);
+/// How a pre-check reason starts when the resolvers did not answer (the
+/// remaining names are then not looked up: each would wait as long).
+const RESOLVERS_DOWN: &str = "the server's resolvers do not answer";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Args {
@@ -727,9 +738,13 @@ fn fetch(addr: std::net::SocketAddr, host: &str, path: &str) -> Res<String> {
 /// that is still reloading is not taken for a broken one).
 fn probe(name: &str, path: &str, body: &str) -> Res<()> {
     use std::net::ToSocketAddrs as _;
+    let started = std::time::Instant::now();
     let mut addrs: Vec<std::net::SocketAddr> = (name, 80)
         .to_socket_addrs()
-        .map_err(|_| "the name does not resolve".to_owned())?
+        .map_err(|e| {
+            let conf = std::fs::read_to_string(RESOLV_CONF).unwrap_or_default();
+            lookup_failure(&e.to_string(), started.elapsed(), &conf)
+        })?
         .collect();
     addrs.sort();
     addrs.dedup();
@@ -761,6 +776,32 @@ fn probe(name: &str, path: &str, body: &str) -> Res<()> {
     Ok(())
 }
 
+/// The pre-check's reason for a name the C library could not look up
+/// (`err` is its message, `took` how long it tried). The C library asks
+/// every `nameserver` of /etc/resolv.conf in turn; "temporary failure"
+/// means none gave an answer: after a long wait they did not respond at
+/// all, quickly they answered SERVFAIL for this name. Only "not known" is
+/// the name's own fault.
+fn lookup_failure(err: &str, took: Duration, resolv_conf: &str) -> String {
+    if !err.contains("Temporary failure in name resolution") {
+        return "the name does not resolve".to_owned();
+    }
+    if took < LOOKUP_TIMED_OUT {
+        return "the name could not be looked up: the server's resolvers answered with a failure (SERVFAIL) for it".to_owned();
+    }
+    let servers: Vec<&str> = resolv_conf
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            (f.next() == Some("nameserver")).then(|| f.next()).flatten()
+        })
+        .collect();
+    format!(
+        "{RESOLVERS_DOWN} (the nameserver lines of {RESOLV_CONF}: {}), so the name could not be looked up",
+        if servers.is_empty() { "none".to_owned() } else { servers.join(", ") }
+    )
+}
+
 /// `--mode precheck`: one report line per name in `--out`.
 fn precheck(args: &Args) -> Res<()> {
     let mut random = [0u8; 24];
@@ -775,8 +816,20 @@ fn precheck(args: &Args) -> Res<()> {
     challenges.publish_body(&token, &body)?;
     let path = format!("/.well-known/acme-challenge/{token}");
     let mut report = String::new();
+    let mut down: Option<String> = None;
     for name in &args.domains {
-        match probe(name, &path, &body) {
+        let result = match &down {
+            Some(why) => Err(why.clone()),
+            None => probe(name, &path, &body),
+        };
+        if let Some(why) = result
+            .as_ref()
+            .err()
+            .filter(|w| w.starts_with(RESOLVERS_DOWN))
+        {
+            down = Some(why.clone());
+        }
+        match result {
             Ok(()) => {
                 eprintln!("{name}: reachable");
                 let _ = writeln!(report, "ok {name}");
@@ -1072,9 +1125,30 @@ mod tests {
         let seen = server.join().unwrap();
         assert!(seen[0]
             .starts_with("GET /.well-known/acme-challenge/t HTTP/1.1\r\nHost: example.com\r\n"));
-        assert!(probe("name.invalid", "/x", "y")
-            .unwrap_err()
-            .contains("does not resolve"));
+        let err = probe("name.invalid", "/x", "y").unwrap_err();
+        assert!(
+            err.contains("does not resolve") || err.contains("could not be looked up"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_lookup_failure_blames_the_name_only_when_the_name_is_unknown() {
+        let conf = "# static\nnameserver 10.0.2.3\nnameserver 192.0.2.53\n";
+        let unknown = "failed to lookup address information: Name or service not known";
+        let again = "failed to lookup address information: Temporary failure in name resolution";
+        assert_eq!(
+            lookup_failure(unknown, Duration::from_millis(30), conf),
+            "the name does not resolve"
+        );
+        assert_eq!(
+            lookup_failure(again, Duration::from_secs(10), conf),
+            "the server's resolvers do not answer (the nameserver lines of /etc/resolv.conf: 10.0.2.3, 192.0.2.53), so the name could not be looked up"
+        );
+        assert!(lookup_failure(again, Duration::from_millis(30), conf).contains("SERVFAIL"));
+        assert!(
+            lookup_failure(again, Duration::from_secs(10), "").contains("/etc/resolv.conf: none")
+        );
     }
 
     #[test]

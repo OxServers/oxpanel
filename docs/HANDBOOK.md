@@ -54,7 +54,7 @@ not touch an account, unit or Nginx file it has no record for.
 | Web server | `nginx` from AppStream, with the stock `/etc/nginx/nginx.conf` (it must `include /etc/nginx/conf.d/*.conf;`, which the stock file does). |
 | Tools | `shadow-utils` (useradd/userdel), `util-linux` (setpriv), `acl` (setfacl), `coreutils` (mkdir, du), `policycoreutils` (restorecon); on SELinux-enabled hosts also `policycoreutils-python-utils` (semanage) and `libselinux-utils` (selinuxenabled). The RPM pulls all of these in. |
 | SELinux | Enforcing is supported and is the target; the daemon detects it at start-up and labels tenant content accordingly. The booleans `httpd_enable_homedirs` and `httpd_read_user_content` must be on (the RPM sets them; the source install block sets them), because document roots live under tenant homes. |
-| Network | None for the daemon: the API is a local UNIX socket and the daemon has no network access at all under its unit. Only the ACME client (`oxpanel-acme`, run in a transient unit) connects out, to the certificate authority over HTTPS. |
+| Network | None for the daemon: the API is a local UNIX socket and the daemon has no network access at all under its unit. Only the ACME client (`oxpanel-acme`, run in a transient unit) connects out, to the certificate authority over HTTPS. The engine's checks (mail records, reverse DNS, a domain's delegation) ask the resolvers of `/etc/resolv.conf`, each in turn until one answers: keep only working ones there (§10, "The panel says a name does not resolve, but DNS is correct"). |
 | Ports | Nginx on 80, and on 443 for sites with a certificate. OxPanel does not manage the firewall: open both (`sudo firewall-cmd --permanent --add-service=http --add-service=https && sudo firewall-cmd --reload`). ACME HTTP-01 validation needs port 80 reachable from the internet. |
 | SFTP (optional) | `openssh-server` with the stock `/etc/ssh/sshd_config`, which includes `/etc/ssh/sshd_config.d/*.conf` (the AlmaLinux default). OxPanel adds one drop-in there and never edits `sshd_config`. Without sshd, `host info` shows `sftp=false` and adding a key is refused. |
 | Disk quotas (optional) | Tenant homes on **XFS mounted with user quotas** (`uquota`, needs a reboot) or on **ext4 with user quotas switched on** (no reboot), and `xfsprogs` (ext4 also the package `quota`). The operator switches them on once (§9.1, or `install.sh --quota`); without them `host info` shows `disk_quota=false` and a disk limit is refused with the change to make. |
@@ -272,6 +272,7 @@ Other software (a clean server)
   [✓] firewalld is running: the installer opens the ports OxPanel needs in its default zone
 
 Network
+  [✓] resolvers in /etc/resolv.conf: 10.0.2.3 answer
   [✓] outbound HTTPS (certificates): https://mirrors.almalinux.org/mirrorlist/9/baseos answers
   [✓] outbound port 25: not checked (switched off)
   [✓] EPEL (for fail2ban, email, the database browser): https://mirrors.fedoraproject.org/metalink?repo=epel-9&arch=x86_64 answers
@@ -321,7 +322,7 @@ System
 Other software (a clean server)
   [XX] Apache httpd is enabled or running (the installer stops)
         OxPanel serves sites with Nginx on 80 and 443. If nothing on it is needed: systemctl disable --now httpd
-  [XX] port 80 is held by httpd (httpd.service) (the installer stops)
+  [XX] port 80 is held by httpd (httpd.service): the installer stops
         Stop and disable that service (systemctl disable --now UNIT).
   [XX] mail ports in use by other programs: port 25: python3 (oxacc-p25.service)
         Postfix and Dovecot could not listen there. Stop and disable those services (systemctl disable --now UNIT).
@@ -662,7 +663,7 @@ whether it changed anything. The manual equivalent is in the section named.
 
 | Stage | What it does | By hand |
 |---|---|---|
-| preflight | root, AlmaLinux 9, x86_64, SELinux mode, 2 GiB free on `/var`; stops if Apache `httpd` is enabled/running or something other than Nginx owns port 80 (`--force` overrides); notes an existing Nginx `default_server` and turns the engine's own off; checks the signature and checksum of every OxPanel package of the run (above) | §2 |
+| preflight | root, AlmaLinux 9, x86_64, SELinux mode, 2 GiB free on `/var`; asks each resolver of `/etc/resolv.conf` and warns (and goes on) when one does not answer; stops if Apache `httpd` is enabled/running or something other than Nginx owns port 80 (`--force` overrides); notes an existing Nginx `default_server` and turns the engine's own off; checks the signature and checksum of every OxPanel package of the run (above) | §2 |
 | nodejs | enables the `nodejs:22` module stream, installs `nodejs` and `npm` (an older Node.js already installed is left alone unless `--switch-nodejs`) | §3.2 |
 | engine | `dnf install` of the RPM (an upgrade if one is installed; never a downgrade), plus `openssh-server` and `xfsprogs` | §3.1 |
 | selinux | the booleans `httpd_enable_homedirs`, `httpd_read_user_content`, `httpd_unified`; loads the `oxpanel` policy module | §3.2 |
@@ -2778,7 +2779,40 @@ in the application's `.env`: MariaDB listens on its socket only.
 | A customer's domain does not resolve | See the checklist at the end of §9.2 (`oxpanel-ctl dns zone-check` first). |
 | `InvalidArgument: the DNS server rejected the zone: …` | BIND's own checker refused the change (its words follow, e.g. an MX pointing at a name of the zone without an address); nothing was changed or reloaded. |
 | `FailedPrecondition: the parent zone still publishes a DS record …` | DNSSEC can only be switched off after the DS is removed at the registrar and has expired from caches (§9.2). |
+| The panel says a name does not resolve, or "the server's resolvers do not answer", although DNS is correct | A dead `nameserver` in `/etc/resolv.conf`: see "The panel says a name does not resolve, but DNS is correct" below. |
 | SFTP connection is closed before authentication | OpenSSH 9.8+ (AlmaLinux 9.8 ships 9.9) briefly blocks an address after repeated failed logins (`PerSourcePenalties`); it lifts by itself. This applies to the host's whole sshd, not only tenants. |
+
+### The panel says a name does not resolve, but DNS is correct
+
+The engine looks names up through the resolvers of `/etc/resolv.conf`. Some
+provider images leave an address there that never answers (a static file,
+NetworkManager told not to write it). The system itself falls through to the next
+line after a wait, so most things work, only slowly; engines before 0.5.4 asked the
+first line alone, so their mail checks said "`mail.example.net` does not resolve to
+an address", and the reverse-DNS warning appeared, although the records were right.
+From 0.5.4 the engine asks each line in turn, and when none answers its checks say
+"the server's resolvers do not answer" and name them. Look:
+
+```sh
+cat /etc/resolv.conf
+sudo /usr/share/oxpanel/install.sh --check     # Network: a resolver that does not answer is [!], none is [✗]
+```
+
+The check asks each `nameserver` alone and names the one that does not answer, for
+example `[!] a resolver in /etc/resolv.conf does not answer: 10.0.2.3 (answering:
+192.0.2.53)`, with the exact command to remove it. Fix:
+
+- **The file is static** (it does not start with `# Generated by NetworkManager`,
+  or `/etc/NetworkManager/conf.d/*.conf` has `dns=none`): remove the dead line,
+  e.g. `sudo sed -i '/^nameserver[[:space:]]\+10\.0\.2\.3[[:space:]]*$/d' /etc/resolv.conf`.
+- **NetworkManager writes it:** an edit is overwritten; set the connection's
+  resolvers instead (the provider's, or e.g. `9.9.9.9 149.112.112.112`):
+  `sudo nmcli connection modify "<connection>" ipv4.ignore-auto-dns yes ipv4.dns "<resolvers>"`,
+  then `sudo nmcli connection up "<connection>"` (`nmcli connection show --active`
+  names the connection).
+
+Then `sudo /usr/share/oxpanel/install.sh --check` again, and the mail checks in the
+panel (or `oxpanel-ctl mail check <domain>`). The engine needs no restart.
 
 ## 11. Development and testing
 
@@ -2844,6 +2878,7 @@ Phases: **05** (`ROOTFS=ext4`) the root file system becomes ext4, then a reboot 
 **16** (installer mode) fail2ban: wrong SFTP passwords from one address of a network namespace get it banned, a correct login from another address works, an address on the ignore list is never banned, no AVC denials ·
 **27** (`INSTALL=repo-panel-later`) the panel added to an engine-only server from the repository: an unsigned panel and one signed by another key are refused with nothing changed; the chosen route installs the panel, creates `panelapi`, serves it on 8443 (opened in firewalld), prints the first administrator's one-time password (never logged); the administrator signs in over HTTPS and the panel sees email, the database browser and login banning installed before it; every route run again changes nothing; reconcile clean, no request to a real certificate authority, zero AVC denials ·
 **25** (product mode) the panel as a deployed service (unit, `panelapi`, SELinux domain, socket and file modes, Nginx order, firewall, reconcile clean), its transport (HTTPS, HTTP/2, TLS versions, body limits, the proxy secret on the socket), then **the whole product driven through the panel's HTTPS API as a browser does** (`phases/product/drive.py`: cookie, CSRF token, Origin, forced password change, two-factor enrolment; plan, reseller, customer and hosting account; static, PHP and Node.js sites fetched through Nginx; content uploaded over SFTP; certificate upload; the file manager (chunked upload, listing, editor, downloads compared byte for byte and their headers); PHP settings seen by a PHP page; a scheduled task run now; DNS hosting switched on with the installer and a record resolved with `dig`; email (`phases/product/mail.py`: a mail domain whose records appear in the hosted zone, mailboxes with a generated and a chosen password, delivery on port 25 read over IMAPS and POP3S with them, submission on 587 and 465, sending as another mailbox refused, the DKIM signature verified against the key the panel shows, forwarder, catch-all, autoresponder, a plan's mailbox, size and hourly sending limits enforced, an external provider and back, DKIM rotation in one step and in two steps, the deliverability check, the queue as administrator, webmail opened and signed in to with the panel-made password, a suspended account's mail frozen and deferred, another customer refused, mailbox deletion, mail in the backup restored, the account deletion refused with `account_has_mail` and then done in one step leaving nothing behind, and the domain taken up by another account); database used from PHP; backup and restore; suspend and resume; the database trash emptied, then the one-step deletion of the account), and what a tenant's code can reach of the panel (socket, database, secret, key; forged forwarding headers) ·
+**19** (rpm and installer modes, after 18) the server's resolvers: a dead first `nameserver` (a black hole on the loopback) ahead of a test resolver that answers the rig's names; `install.sh --check` names it (`[!]`), and a list where none answers (`[✗]`); the installer warns and goes on; the mail check, the mail host's reverse DNS and an Automatic HTTPS name check (the authority switched off) still work, the dead one asked once per check; with none answering the checks say so instead of blaming the name; `/etc/resolv.conf` restored. Nothing leaves the VM ·
 **20** the 1219-check integration suite on the real host (`tests-integration/run-inside.sh`: everything above plus HTTPS and ACME against a local test CA, SFTP, quotas, databases and backups) ·
 **24** one-click apps: the fixture "WordPress" release installed for real from a `file://` source (SHA-1, unpacking and php-cli as the account, database), served by Nginx and PHP-FPM, its login checked; list, reset, automatic updates, refusals, removal into the trash, the account's quota exhausted during the unpacking; one real download from wordpress.org, SKIPPED visibly when the VM cannot reach it ·
 **26** a Laravel-shaped site (site fixes, §9.8): the document root is `public/`, the application one level up; PHP-FPM reads it and writes `storage/` and `bootstrap/cache/`, every request goes through `public/index.php`, `php artisan` runs as the account from a task on the minute, files written by either side stay usable by the other, zero AVC denials ·

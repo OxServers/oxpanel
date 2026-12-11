@@ -11,8 +11,9 @@
 //! the answer is truncated) and parses answers with [`super::wire`].
 //!
 //! Questions are `server name type rd`, where `server` is `resolver` (the
-//! configured check resolver, else the first `nameserver` of
-//! `/etc/resolv.conf`) or an address with port. Answer lines:
+//! configured check resolver, else every `nameserver` of `/etc/resolv.conf`
+//! in turn until one answers, see [`Resolvers`]) or an address with port.
+//! Answer lines:
 //! `<i> ok <rcode> <aa 0|1> [soa=<serial>] [ns=<name>]… [ds=<tag>/<alg>/<type>/<hex>]…`
 //! or `<i> fail <reason>`.
 //!
@@ -21,9 +22,10 @@
 //! blocked): `<i> ok NOERROR 0 txt=<hex of the greeting>` or a failure.
 
 use std::fmt::Write as _;
-use std::io::{Read as _, Write as IoWrite};
-use std::net::{SocketAddr, TcpStream, UdpSocket};
-use std::path::PathBuf;
+use std::io::{ErrorKind, Read as _, Write as IoWrite};
+use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use super::wire::{self, Data};
@@ -34,8 +36,17 @@ use crate::nginx::safe_path_str;
 use crate::system::{bin, CommandSpec};
 
 pub const SUBCOMMAND: &str = "dns-probe";
+/// How long one exchange with one server waits for its response.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+/// How often a server that does not respond is asked.
 const TRIES: usize = 2;
+/// The C library uses at most three `nameserver` lines (MAXNS).
+pub const MAX_RESOLVERS: usize = 3;
+const RESOLV_CONF: &str = "/etc/resolv.conf";
+/// How the failure of a question for the resolver starts when none of the
+/// system's resolvers answered it (the checks built on the probe say so
+/// instead of blaming the name).
+pub const RESOLVERS_DOWN: &str = "the server's resolvers do not answer";
 const PARALLEL: usize = 16;
 /// How the probe's unit is bounded as a whole.
 const UNIT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -278,46 +289,206 @@ fn parse_args(args: &[String]) -> std::result::Result<(Option<SocketAddr>, Vec<Q
     Ok((resolver, questions))
 }
 
-/// The first `nameserver` of `/etc/resolv.conf`.
-fn system_resolver() -> Option<SocketAddr> {
-    let text = std::fs::read_to_string(PathBuf::from("/etc/resolv.conf")).ok()?;
-    text.lines().find_map(|l| {
-        let mut f = l.split_whitespace();
-        (f.next() == Some("nameserver"))
-            .then(|| f.next())
-            .flatten()
-            .and_then(|a| super::config::parse_server("resolv.conf", a).ok())
-    })
+/// The `nameserver` lines of `text` (resolv.conf syntax), in order: IPv4 and
+/// IPv6 addresses, port 53. A line whose address does not parse (a host
+/// name, an IPv6 address with a zone such as `fe80::1%eth0`, garbage) is
+/// skipped; a repeated address counts once; at most [`MAX_RESOLVERS`], as
+/// the C library uses no more.
+pub fn resolvers_from(text: &str) -> Vec<SocketAddr> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut f = line.split_whitespace();
+        if f.next() != Some("nameserver") {
+            continue;
+        }
+        let Some(ip) = f.next().and_then(|a| a.parse::<IpAddr>().ok()) else {
+            continue;
+        };
+        let sa = SocketAddr::new(ip, 53);
+        if !out.contains(&sa) {
+            out.push(sa);
+        }
+        if out.len() == MAX_RESOLVERS {
+            break;
+        }
+    }
+    out
 }
 
-fn exchange(server: SocketAddr, query: &[u8]) -> std::result::Result<Vec<u8>, String> {
+/// The resolvers of `/etc/resolv.conf`.
+fn system_resolvers() -> Vec<SocketAddr> {
+    std::fs::read_to_string(RESOLV_CONF)
+        .map(|t| resolvers_from(&t))
+        .unwrap_or_default()
+}
+
+/// Where the questions of one probe run go, and what the run learnt about
+/// the system's resolvers.
+///
+/// A question for "the resolver" goes to each resolver of `/etc/resolv.conf`
+/// in turn until one gives an answer:
+///
+/// - **Final:** a response with NOERROR or NXDOMAIN (the name exists or it
+///   does not; another resolver would say the same). That resolver is
+///   remembered and asked first by the rest of the run.
+/// - **Next resolver:** no response within [`QUERY_TIMEOUT`], a network
+///   error (unreachable, refused), a response that does not parse or does
+///   not match the question, and any other answer code (SERVFAIL, REFUSED,
+///   FORMERR, NOTIMP: that resolver cannot or will not answer it). A
+///   resolver that did not respond in time is asked once more in a second
+///   round ([`TRIES`] rounds); the others are not asked again.
+/// - **None answered:** the question fails with [`RESOLVERS_DOWN`], naming
+///   every resolver tried and what it did. When not one of them sent any
+///   response, the later questions of the run are not sent and fail with
+///   the same reason, so a list of dead resolvers costs one wait per run.
+///
+/// One question so takes at most `TRIES × MAX_RESOLVERS × QUERY_TIMEOUT`
+/// (12 s), plus a TCP exchange only after a truncated response. The first
+/// question for the resolver is asked alone before the others ([`main`]),
+/// so a dead first resolver is waited for once per run, not once per
+/// question.
+///
+/// `--resolver` (`OXPANEL_DNS_CHECK_RESOLVER`) is one explicit resolver,
+/// asked as an address is: its response is final whatever its code.
+#[derive(Debug)]
+pub struct Resolvers {
+    list: Vec<SocketAddr>,
+    explicit: bool,
+    preferred: AtomicUsize,
+    down: OnceLock<String>,
+    timeout: Duration,
+}
+
+impl Resolvers {
+    /// The system's resolvers (from `/etc/resolv.conf`, in its order).
+    pub fn system(list: Vec<SocketAddr>) -> Self {
+        Self {
+            list,
+            explicit: false,
+            preferred: AtomicUsize::new(0),
+            down: OnceLock::new(),
+            timeout: QUERY_TIMEOUT,
+        }
+    }
+
+    /// One configured resolver.
+    pub fn explicit(r: SocketAddr) -> Self {
+        Self {
+            explicit: true,
+            ..Self::system(vec![r])
+        }
+    }
+
+    /// Another wait per exchange (tests).
+    #[must_use]
+    pub fn with_timeout(mut self, t: Duration) -> Self {
+        self.timeout = t;
+        self
+    }
+
+    /// A question for the resolver; the answer line without the index.
+    fn ask(&self, q: &Question, query: &[u8], id: u16) -> String {
+        let Some(&first) = self.list.first() else {
+            return "fail no resolver configured (no usable nameserver line in /etc/resolv.conf)"
+                .to_owned();
+        };
+        if self.explicit {
+            return ask_at(first, q, query, id, self.timeout);
+        }
+        if let Some(why) = self.down.get() {
+            return format!("fail {why}");
+        }
+        let n = self.list.len();
+        let start = self.preferred.load(Ordering::Relaxed) % n;
+        let mut what: Vec<Option<String>> = vec![None; n];
+        let mut settled = vec![false; n];
+        let mut responded = false;
+        for _ in 0..TRIES {
+            for i in (0..n).map(|k| (start + k) % n) {
+                let (Some(&server), Some(false)) = (self.list.get(i), settled.get(i).copied())
+                else {
+                    continue;
+                };
+                let (note, done) = match exchange_once(server, q, query, id, self.timeout) {
+                    Ok((rcode, line)) if rcode == 0 || rcode == 3 => {
+                        self.preferred.store(i, Ordering::Relaxed);
+                        return line;
+                    }
+                    Ok((rcode, _)) => {
+                        responded = true;
+                        (
+                            format!("{server} answered {}", wire::rcode_name(rcode)),
+                            true,
+                        )
+                    }
+                    Err(Failure::Timeout(e)) => (e, false),
+                    Err(Failure::Other(e)) => (e, true),
+                };
+                if let Some(w) = what.get_mut(i) {
+                    *w = Some(note);
+                }
+                if let Some(s) = settled.get_mut(i) {
+                    *s = done;
+                }
+            }
+        }
+        let why = format!(
+            "{RESOLVERS_DOWN} ({n} tried, the nameserver lines of {RESOLV_CONF}): {}",
+            what.into_iter().flatten().collect::<Vec<_>>().join("; ")
+        );
+        if !responded {
+            let _ = self.down.set(why.clone());
+        }
+        format!("fail {why}")
+    }
+}
+
+/// Why an exchange gave no answer.
+enum Failure {
+    /// No response in time: worth asking again.
+    Timeout(String),
+    /// Anything else.
+    Other(String),
+}
+
+fn udp_once(
+    server: SocketAddr,
+    query: &[u8],
+    timeout: Duration,
+) -> std::result::Result<Vec<u8>, Failure> {
     let bind: SocketAddr = if server.is_ipv4() {
         SocketAddr::from(([0, 0, 0, 0], 0))
     } else {
         SocketAddr::from(([0u16; 8], 0))
     };
-    let mut last = String::from("no answer");
-    for _ in 0..TRIES {
-        let sock = UdpSocket::bind(bind).map_err(|e| e.to_string())?;
-        sock.set_read_timeout(Some(QUERY_TIMEOUT))
-            .map_err(|e| e.to_string())?;
-        sock.connect(server).map_err(|e| e.to_string())?;
-        sock.send(query).map_err(|e| e.to_string())?;
-        let mut buf = vec![0u8; 4096];
-        match sock.recv(&mut buf) {
-            Ok(n) => {
-                buf.truncate(n);
-                return Ok(buf);
-            }
-            Err(e) => last = e.to_string(),
+    let other = |e: std::io::Error| Failure::Other(format!("no answer from {server}: {e}"));
+    let sock = UdpSocket::bind(bind).map_err(other)?;
+    sock.set_read_timeout(Some(timeout)).map_err(other)?;
+    sock.connect(server).map_err(other)?;
+    sock.send(query).map_err(other)?;
+    let mut buf = vec![0u8; 4096];
+    match sock.recv(&mut buf) {
+        Ok(n) => {
+            buf.truncate(n);
+            Ok(buf)
         }
+        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+            Err(Failure::Timeout(format!(
+                "no answer from {server} within {} ms",
+                timeout.as_millis()
+            )))
+        }
+        Err(e) => Err(other(e)),
     }
-    Err(last)
 }
 
-fn exchange_tcp(server: SocketAddr, query: &[u8]) -> std::result::Result<Vec<u8>, String> {
-    let mut s = TcpStream::connect_timeout(&server, QUERY_TIMEOUT).map_err(|e| e.to_string())?;
-    s.set_read_timeout(Some(QUERY_TIMEOUT))
+fn exchange_tcp(
+    server: SocketAddr,
+    query: &[u8],
+    timeout: Duration,
+) -> std::result::Result<Vec<u8>, String> {
+    let mut s = TcpStream::connect_timeout(&server, timeout).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(timeout))
         .map_err(|e| e.to_string())?;
     let len = u16::try_from(query.len()).map_err(|_| "query too long".to_owned())?;
     let mut msg = len.to_be_bytes().to_vec();
@@ -362,48 +533,48 @@ fn smtp_greeting(server: SocketAddr) -> String {
     format!("ok NOERROR 0 txt={}", wire::hex_upper(&first))
 }
 
-/// Ask one question; the answer line without the index.
-fn ask(q: &Question, resolver: Option<SocketAddr>, id: u16) -> String {
-    if q.qtype == TYPE_SMTP_GREETING {
-        return match &q.server {
-            Server::At(sa) => smtp_greeting(*sa),
-            Server::Resolver => "fail SMTP needs an address".to_owned(),
-        };
-    }
-    let server = match &q.server {
-        Server::At(sa) => *sa,
-        Server::Resolver => match resolver {
-            Some(r) => r,
-            None => {
-                return "fail no resolver configured (no nameserver in /etc/resolv.conf)".to_owned()
-            }
-        },
-    };
-    let query = match wire::encode_query(id, &q.name, q.qtype, q.recursion) {
-        Ok(q) => q,
-        Err(e) => return format!("fail {}", e.0),
-    };
-    let mut bytes = match exchange(server, &query) {
-        Ok(b) => b,
-        Err(e) => return format!("fail no answer from {server}: {e}"),
-    };
-    let mut resp = match wire::decode(&bytes) {
-        Ok(r) => r,
-        Err(e) => return format!("fail bad answer from {server}: {}", e.0),
-    };
+/// One question to one server, one UDP datagram (TCP when the response is
+/// truncated): the response's code and the answer line.
+fn exchange_once(
+    server: SocketAddr,
+    q: &Question,
+    query: &[u8],
+    id: u16,
+    timeout: Duration,
+) -> std::result::Result<(u8, String), Failure> {
+    let mut bytes = udp_once(server, query, timeout)?;
+    let mut resp = wire::decode(&bytes)
+        .map_err(|e| Failure::Other(format!("bad answer from {server}: {}", e.0)))?;
     if resp.truncated {
-        bytes = match exchange_tcp(server, &query) {
-            Ok(b) => b,
-            Err(e) => return format!("fail no answer over TCP from {server}: {e}"),
-        };
-        resp = match wire::decode(&bytes) {
-            Ok(r) => r,
-            Err(e) => return format!("fail bad answer from {server}: {}", e.0),
-        };
+        bytes = exchange_tcp(server, query, timeout)
+            .map_err(|e| Failure::Other(format!("no answer over TCP from {server}: {e}")))?;
+        resp = wire::decode(&bytes)
+            .map_err(|e| Failure::Other(format!("bad answer from {server}: {}", e.0)))?;
     }
     if resp.id != id {
-        return format!("fail answer from {server} does not match the question");
+        return Err(Failure::Other(format!(
+            "answer from {server} does not match the question"
+        )));
     }
+    Ok((resp.rcode, answer_line(q, &resp)))
+}
+
+/// A question to one address ([`TRIES`] times while it does not respond):
+/// its answer line whatever the code, or the failure.
+fn ask_at(server: SocketAddr, q: &Question, query: &[u8], id: u16, timeout: Duration) -> String {
+    let mut last = format!("no answer from {server}");
+    for _ in 0..TRIES {
+        match exchange_once(server, q, query, id, timeout) {
+            Ok((_, line)) => return line,
+            Err(Failure::Timeout(e)) => last = e,
+            Err(Failure::Other(e)) => return format!("fail {e}"),
+        }
+    }
+    format!("fail {last}")
+}
+
+/// `ok <rcode> <aa> …` for the records of `resp` owned by the name asked.
+fn answer_line(q: &Question, resp: &wire::Response) -> String {
     let mut line = format!(
         "ok {} {}",
         wire::rcode_name(resp.rcode),
@@ -443,6 +614,69 @@ fn ask(q: &Question, resolver: Option<SocketAddr>, id: u16) -> String {
     line
 }
 
+/// Ask one question; the answer line without the index.
+fn ask(q: &Question, resolvers: &Resolvers, id: u16) -> String {
+    if q.qtype == TYPE_SMTP_GREETING {
+        return match &q.server {
+            Server::At(sa) => smtp_greeting(*sa),
+            Server::Resolver => "fail SMTP needs an address".to_owned(),
+        };
+    }
+    let query = match wire::encode_query(id, &q.name, q.qtype, q.recursion) {
+        Ok(q) => q,
+        Err(e) => return format!("fail {}", e.0),
+    };
+    match &q.server {
+        Server::At(sa) => ask_at(*sa, q, &query, id, resolvers.timeout),
+        Server::Resolver => resolvers.ask(q, &query, id),
+    }
+}
+
+/// Answer every question: the first one for the resolver alone (it finds
+/// the resolver that answers, or that none does), then the rest,
+/// [`PARALLEL`] at a time. One line per question, in order.
+fn answer_all(questions: &[Question], resolvers: &Resolvers, seed: u16) -> Vec<String> {
+    let id = |i: usize| seed.wrapping_add(u16::try_from(i & 0xffff).unwrap_or(0));
+    let mut lines: Vec<Option<String>> = vec![None; questions.len()];
+    let first = questions
+        .iter()
+        .position(|q| q.server == Server::Resolver && q.qtype != TYPE_SMTP_GREETING);
+    if let (Some(i), Some(q)) = (first, first.and_then(|i| questions.get(i))) {
+        if let Some(slot) = lines.get_mut(i) {
+            *slot = Some(ask(q, resolvers, id(i)));
+        }
+    }
+    let rest: Vec<usize> = (0..questions.len()).filter(|i| Some(*i) != first).collect();
+    for chunk in rest.chunks(PARALLEL) {
+        let got: Vec<(usize, String)> = std::thread::scope(|s| {
+            let handles: Vec<_> = chunk
+                .iter()
+                .filter_map(|&i| questions.get(i).map(|q| (i, q)))
+                .map(|(i, q)| (i, s.spawn(move || ask(q, resolvers, id(i)))))
+                .collect();
+            handles
+                .into_iter()
+                .map(|(i, h)| {
+                    (
+                        i,
+                        h.join()
+                            .unwrap_or_else(|_| "fail probe thread failed".to_owned()),
+                    )
+                })
+                .collect()
+        });
+        for (i, l) in got {
+            if let Some(slot) = lines.get_mut(i) {
+                *slot = Some(l);
+            }
+        }
+    }
+    lines
+        .into_iter()
+        .map(|l| l.unwrap_or_else(|| "fail not asked".to_owned()))
+        .collect()
+}
+
 /// `oxpanel-daemon dns-probe …`: answer every question, print the lines,
 /// exit 0 (failures are lines too) or 2 on bad arguments.
 pub fn main(args: &[String]) -> u8 {
@@ -453,26 +687,12 @@ pub fn main(args: &[String]) -> u8 {
             return 2;
         }
     };
-    let resolver = resolver.or_else(system_resolver);
+    let resolvers = match resolver {
+        Some(r) => Resolvers::explicit(r),
+        None => Resolvers::system(system_resolvers()),
+    };
     let seed = u16::try_from(std::process::id() & 0xffff).unwrap_or(1);
-    let mut lines: Vec<String> = Vec::with_capacity(questions.len());
-    for (chunk_no, chunk) in questions.chunks(PARALLEL).enumerate() {
-        let handles: Vec<_> = chunk
-            .iter()
-            .enumerate()
-            .map(|(i, q)| {
-                let q = q.clone();
-                let id = seed.wrapping_add(u16::try_from(chunk_no * PARALLEL + i).unwrap_or(0));
-                std::thread::spawn(move || ask(&q, resolver, id))
-            })
-            .collect();
-        for h in handles {
-            lines.push(
-                h.join()
-                    .unwrap_or_else(|_| "fail probe thread failed".to_owned()),
-            );
-        }
-    }
+    let lines = answer_all(&questions, &resolvers, seed);
     let mut out = std::io::stdout().lock();
     for (i, l) in lines.iter().enumerate() {
         let _ = writeln!(out, "{i} {l}");
@@ -543,6 +763,185 @@ mod tests {
             qtype: wire::TYPE_NS,
             recursion: true,
         };
-        assert!(ask(&q, None, 1).starts_with("fail no resolver"));
+        assert!(ask(&q, &Resolvers::system(vec![]), 1).starts_with("fail no resolver"));
+    }
+
+    #[test]
+    fn resolv_conf_lines_are_read_in_order_and_bad_ones_skipped() {
+        let text = "# Generated by hand\n\
+                    search example.net\n\
+                    nameserver 10.0.2.3\n\
+                    nameserver   2001:db8::53  # a comment\n\
+                    nameserver fe80::1%eth0\n\
+                    nameserver resolver.example.net\n\
+                    nameserver\n\
+                    ;nameserver 192.0.2.9\n\
+                    nameserver 10.0.2.3\n\
+                    options timeout:1\n\
+                    nameserver 192.0.2.53\n\
+                    nameserver 192.0.2.54\n";
+        assert_eq!(
+            resolvers_from(text),
+            vec![
+                "10.0.2.3:53".parse::<SocketAddr>().unwrap(),
+                "[2001:db8::53]:53".parse().unwrap(),
+                "192.0.2.53:53".parse().unwrap(),
+            ],
+            "scoped, named, empty, commented and repeated lines skipped; the fourth ignored"
+        );
+        assert!(resolvers_from("").is_empty());
+        assert!(resolvers_from("nameserver 127.0.0.1:53\n").is_empty());
+    }
+
+    /// A resolver on the loopback: answers every question it receives with
+    /// `rcode` (NOERROR with one A record, 192.0.2.7) until `stop`; counts them.
+    struct Fake {
+        addr: SocketAddr,
+        seen: std::sync::Arc<AtomicUsize>,
+    }
+
+    fn fake(rcode: Option<u8>) -> Fake {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let addr = sock.local_addr().unwrap();
+        let seen = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = seen.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            let started = std::time::Instant::now();
+            while started.elapsed() < Duration::from_secs(30) {
+                let Ok((n, peer)) = sock.recv_from(&mut buf) else {
+                    continue;
+                };
+                counter.fetch_add(1, Ordering::SeqCst);
+                let Some(rcode) = rcode else { continue };
+                let q = &buf[..n];
+                let mut r = Vec::new();
+                r.extend_from_slice(&q[..2]);
+                r.extend_from_slice(&[0x81, 0x80 | rcode]);
+                r.extend_from_slice(&[0, 1, 0, u8::from(rcode == 0), 0, 0, 0, 0]);
+                r.extend_from_slice(&q[12..]);
+                if rcode == 0 {
+                    r.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 7]);
+                }
+                let _ = sock.send_to(&r, peer);
+            }
+        });
+        Fake { addr, seen }
+    }
+
+    fn a_question(name: &str) -> Question {
+        Question {
+            server: Server::Resolver,
+            name: name.into(),
+            qtype: wire::TYPE_A,
+            recursion: true,
+        }
+    }
+
+    const T: Duration = Duration::from_millis(300);
+
+    #[test]
+    fn a_dead_first_resolver_is_passed_over_and_waited_for_once_per_run() {
+        let (dead, good) = (fake(None), fake(Some(0)));
+        let r = Resolvers::system(vec![dead.addr, good.addr]).with_timeout(T);
+        let qs: Vec<Question> = (0..5)
+            .map(|i| a_question(&format!("h{i}.example")))
+            .collect();
+        let started = std::time::Instant::now();
+        let lines = answer_all(&qs, &r, 100);
+        let took = started.elapsed();
+        assert!(
+            lines.iter().all(|l| l == "ok NOERROR 0 a=192.0.2.7"),
+            "{lines:?}"
+        );
+        assert_eq!(
+            dead.seen.load(Ordering::SeqCst),
+            1,
+            "only the first question waited"
+        );
+        assert_eq!(good.seen.load(Ordering::SeqCst), 5);
+        assert!(took >= T && took < T * 3, "{took:?}");
+    }
+
+    #[test]
+    fn servfail_and_refused_move_on_nxdomain_is_final() {
+        let (servfail, refused, good) = (fake(Some(2)), fake(Some(5)), fake(Some(0)));
+        let r = Resolvers::system(vec![servfail.addr, refused.addr, good.addr]).with_timeout(T);
+        let q = a_question("x.example");
+        let query = wire::encode_query(7, &q.name, q.qtype, true).unwrap();
+        assert_eq!(r.ask(&q, &query, 7), "ok NOERROR 0 a=192.0.2.7");
+        let (nx, good) = (fake(Some(3)), fake(Some(0)));
+        let r = Resolvers::system(vec![nx.addr, good.addr]).with_timeout(T);
+        assert_eq!(r.ask(&q, &query, 7), "ok NXDOMAIN 0");
+        assert_eq!(good.seen.load(Ordering::SeqCst), 0, "NXDOMAIN is an answer");
+    }
+
+    #[test]
+    fn when_no_resolver_answers_the_failure_names_each_and_the_run_stops_waiting() {
+        let (a, b) = (fake(None), fake(None));
+        let r = Resolvers::system(vec![a.addr, b.addr]).with_timeout(T);
+        let qs: Vec<Question> = (0..4)
+            .map(|i| a_question(&format!("h{i}.example")))
+            .collect();
+        let started = std::time::Instant::now();
+        let lines = answer_all(&qs, &r, 1);
+        let took = started.elapsed();
+        let first = &lines[0];
+        assert!(
+            first.starts_with(&format!("fail {RESOLVERS_DOWN} (2 tried")),
+            "{first}"
+        );
+        assert!(
+            first.contains(&format!("no answer from {} within 300 ms", a.addr))
+                && first.contains(&format!("no answer from {} within 300 ms", b.addr)),
+            "{first}"
+        );
+        assert!(lines.iter().all(|l| l == first), "{lines:?}");
+        // Two rounds over both, for the first question only.
+        assert_eq!(a.seen.load(Ordering::SeqCst), TRIES);
+        assert_eq!(b.seen.load(Ordering::SeqCst), TRIES);
+        assert!(took >= T * 4 && took < T * 6, "{took:?}");
+    }
+
+    #[test]
+    fn a_resolver_that_answers_servfail_is_named_and_does_not_stop_the_run() {
+        let (dead, servfail) = (fake(None), fake(Some(2)));
+        let r = Resolvers::system(vec![dead.addr, servfail.addr]).with_timeout(T);
+        let q = a_question("x.example");
+        let query = wire::encode_query(9, &q.name, q.qtype, true).unwrap();
+        let line = r.ask(&q, &query, 9);
+        assert!(
+            line.contains(&format!("{} answered SERVFAIL", servfail.addr)),
+            "{line}"
+        );
+        assert_eq!(
+            servfail.seen.load(Ordering::SeqCst),
+            1,
+            "a response is not asked again"
+        );
+        assert!(
+            r.down.get().is_none(),
+            "a resolver responded: later questions are asked"
+        );
+    }
+
+    #[test]
+    fn the_explicit_resolver_is_one_and_its_code_is_final() {
+        let (servfail, good) = (fake(Some(2)), fake(Some(0)));
+        let r = Resolvers::explicit(servfail.addr).with_timeout(T);
+        let q = a_question("x.example");
+        let query = wire::encode_query(3, &q.name, q.qtype, true).unwrap();
+        assert_eq!(r.ask(&q, &query, 3), "ok SERVFAIL 0");
+        assert_eq!(good.seen.load(Ordering::SeqCst), 0);
+        let dead = fake(None);
+        let r = Resolvers::explicit(dead.addr).with_timeout(T);
+        let line = r.ask(&q, &query, 3);
+        assert_eq!(
+            line,
+            format!("fail no answer from {} within 300 ms", dead.addr)
+        );
+        assert_eq!(dead.seen.load(Ordering::SeqCst), TRIES);
     }
 }
