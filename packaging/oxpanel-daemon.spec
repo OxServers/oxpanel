@@ -1,7 +1,7 @@
 Name:           oxpanel-daemon
-Version:        0.5.3
+Version:        0.5.4
 # A test build may set another release number (the acceptance rig builds
-# 0.5.3-2 to have something to update to): rpmbuild --define "oxpanel_release 2".
+# 0.5.4-2 to have something to update to): rpmbuild --define "oxpanel_release 2".
 Release:        %{?oxpanel_release}%{!?oxpanel_release:1}%{?dist}
 Summary:        OxPanel engine: tenants, Nginx sites, apps and databases over a local gRPC API
 License:        Apache-2.0
@@ -192,6 +192,25 @@ if [ "$1" -eq 0 ] && /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/semodu
 %{_datadir}/oxpanel/fail2ban/filter.d/oxpanel-webmail.conf
 
 %changelog
+* Sat Dec 12 2026 OxPanel contributors - 0.5.4-1
+- The engine's DNS checks (mail deliverability and the mail host's
+  reverse DNS, the DNS delegation check) ask every nameserver of
+  /etc/resolv.conf in turn (at most three, as the system) until one
+  answers, instead of the first alone. NOERROR and NXDOMAIN are answers;
+  no response within 2 s, a network error, SERVFAIL, REFUSED and other
+  codes move on. The resolver that answered is asked first by the rest of
+  a check; when none responds at all, the rest of the check is not sent.
+  A dead first nameserver (a provider image's leftover) made 0.5.3 report
+  that names "do not resolve" although public DNS was right.
+- When no resolver answers, the checks say so and name them, instead of
+  blaming the name. The certificate pre-check says the same when the C
+  library's lookup timed out. OXPANEL_DNS_CHECK_RESOLVER stays one resolver.
+- install.sh --check asks each nameserver of /etc/resolv.conf (Network):
+  all answer, [!] with the dead ones and how to remove them, or [✗] when
+  none answers. The installer itself warns and goes on.
+- install.sh --check: "port 80 is held by …: the installer stops" (one pair
+  of parentheses).
+- serde 1.0.230 (1.0.229 was withdrawn by its authors).
 * Tue Dec 08 2026 OxPanel contributors - 0.5.3-1
 - install.sh --check: is this server ready for the planned install? One
   line per check ([✓] fine, [!] warning, [✗] problem, with what to do)

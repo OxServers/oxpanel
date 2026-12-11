@@ -95,7 +95,7 @@ case "$INSTALL" in
     (cd "$ROOT" && ./scripts/dev.sh ./scripts/build-rpm.sh >/dev/null && PANEL_RPM="$PANEL_RPM" OXPANEL_RELEASE_DIR="$REL" ./scripts/make-dist.sh >/dev/null)
     say "release: $(cd "$REL" && ls | tr '\n' ' ')";;
   repo|repo-upgrade|repo-panel-later)
-    # The repository: the release under test (0.5.3-1), the same version as
+    # The repository: the release under test (0.5.4-1), the same version as
     # release 2 (what an update brings), the previous release (OLD_REF), signed
     # and arranged into repository states by scripts/test-sign-repo.sh.
     podman image exists "$DEV" || { say "building dev image $DEV"; podman build -t "$DEV" -f "$ROOT/tests-integration/Containerfile" "$ROOT/tests-integration" >/dev/null; }

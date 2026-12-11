@@ -1034,7 +1034,7 @@
   sh tests-acceptance/phases/13-repo-update.sh a panel that needs a newer engine than the repository offers is refused before anything changes
   sh tests-acceptance/phases/13-repo-update.sh a plain 'dnf upgrade oxpanel-daemon' does not touch OxPanel (the repository is not enabled for dnf)
   sh tests-acceptance/phases/13-repo-update.sh the engine and its process are unchanged
-  sh tests-acceptance/phases/13-repo-update.sh oxpanel-update --to 0.5.3-1 goes back
+  sh tests-acceptance/phases/13-repo-update.sh oxpanel-update --to 0.5.4-1 goes back
   sh tests-acceptance/phases/13-repo-update.sh the switch ran clean
   sh tests-acceptance/phases/13-repo-update.sh a second oxpanel-update changes nothing
   sh tests-acceptance/phases/27-panel-later.sh an unsigned panel is refused, saying so

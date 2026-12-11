@@ -1,6 +1,6 @@
 # OxPanel engine handbook
 
-Installation, configuration and operation of `oxpanel-daemon` v0.5.3 on
+Installation, configuration and operation of `oxpanel-daemon` v0.5.4 on
 AlmaLinux 9. Every command in this handbook has been run as written; where a
 step is only verifiable on a real host (SELinux, `PrivateNetwork`) that is said.
 
@@ -249,7 +249,7 @@ XFS disk limits need one reboot. (The test server's own lines about its test
 signing key are left out.)
 
 ```
-OxPanel installer 0.5.3 (2026-12-08T09:41:39Z); log: none (--check writes nothing)
+OxPanel installer 0.5.4 (2026-12-12T10:41:39Z); log: none (--check writes nothing)
 Checking whether this server is ready for OxPanel (nothing is changed).
 
 System
@@ -295,10 +295,10 @@ Storage
         Add --reboot to reboot at the end, or reboot yourself; until then a disk limit on a customer is refused.
 
 Packages
-        engine package: /root/acc/release/oxpanel-daemon-0.5.3-1.el9.x86_64.rpm
+        engine package: /root/acc/release/oxpanel-daemon-0.5.4-1.el9.x86_64.rpm
         SHA256SUMS.asc: good signature by 52FE DF86 3BDB 94EA C992  7948 44B4 1F5A FBDF 8E26
-        checksum ok: oxpanel-daemon-0.5.3-1.el9.x86_64.rpm
-        signature ok: oxpanel-daemon-0.5.3-1.el9.x86_64.rpm (key 52FE DF86 3BDB 94EA C992  7948 44B4 1F5A FBDF 8E26)
+        checksum ok: oxpanel-daemon-0.5.4-1.el9.x86_64.rpm
+        signature ok: oxpanel-daemon-0.5.4-1.el9.x86_64.rpm (key 52FE DF86 3BDB 94EA C992  7948 44B4 1F5A FBDF 8E26)
   [✓] the OxPanel packages to install are signed by the release key
 
 RESULT: preflight ok
@@ -312,7 +312,7 @@ so the marks are the plain ones; the `[ok]` lines and the package lines are
 left out:
 
 ```
-OxPanel installer 0.5.3 (2026-12-08T09:41:48Z); log: none (--check writes nothing)
+OxPanel installer 0.5.4 (2026-12-12T10:41:48Z); log: none (--check writes nothing)
 Checking whether this server is ready for OxPanel (nothing is changed).
 
 System
@@ -615,7 +615,7 @@ release key `RPM-GPG-KEY-oxpanel`, a `SHA256SUMS` file and its signature
 `SHA256SUMS.asc`. Copy it to the server and run the installer in it:
 
 ```sh
-cd oxpanel-0.5.3-release                 # the directory with install.sh and the RPM
+cd oxpanel-0.5.4-release                 # the directory with install.sh and the RPM
 sha256sum -c SHA256SUMS                  # catches a damaged copy (the installer checks the signatures)
 sudo ./install.sh                        # interactive: asks the few questions it has
 sudo ./install.sh --yes                  # unattended, with the safe defaults
@@ -738,7 +738,7 @@ reports; a second run says `changes=0`.
   ends with `RESULT: ok changes=0 …`. Email and the other parts already on the
   server stay as they are.
 - **Installed from a release folder**: go into that folder (`cd
-  oxpanel-0.5.3-release`) and use `sudo ./install.sh` as written.
+  oxpanel-0.5.4-release`) and use `sudo ./install.sh` as written.
 
 ```sh
 # DNS hosting: BIND as oxpanel-dns, port 53 opened. Needs the two name servers,
@@ -2856,7 +2856,7 @@ workstation; you only need `/dev/kvm` to be readable — and drives it over SSH.
 | `INSTALL=rpm` | | Builds the RPM from your working tree and `dnf install`s it in the VM. Fast path for uncommitted changes and for the packaging. |
 | `INSTALL=installer` | | Builds the release (`make dist`), signs it with a throwaway key made for the run (`scripts/test-sign-dist.sh`, on the workstation: needs `gnupg2` and `rpm-sign`; the phases set `OXPANEL_TEST_RELEASE_KEY_FPR` so that `install.sh` trusts that key, and say so; `upgrade` and `product` do the same), copies its release (built in `dist/acceptance-release`, never `dist/release`, which may hold a release signed with the real key) into the VM, installs firewalld (a host that has a firewall) and runs `install.sh --yes --quota --no-reboot --fail2ban --enable-epel`; asserts the second run changes nothing; phase 15 reboots and runs the installer again. Default phases add 09 (signatures), 16 (fail2ban) and 95 (uninstall). |
 | `INSTALL=upgrade` | | Installs the 0.1.0 RPM (built from `OLD_REF`, default `d38bae2`, by `make rpm-old`) by hand, creates tenants and sites, then upgrades with the release's `install.sh` (phase 12). Default phases `10 12 20 30`. |
-| `INSTALL=repo` | | The signed repository. Builds the release (0.5.3-1), the same version as release 2 (0.5.3-2, what an update brings) and the previous release (`OLD_REF`, default `v0.5.0`), and arranges them into repository states signed with a throwaway key (`scripts/test-sign-repo.sh`: `make sign`, `make repo`, `make sign-repo` with the test override). The VM serves them to itself over HTTPS (`https://repo.oxacc.test:9443`, a local authority it trusts, static files only and no directory listings, like GitHub Pages); nothing leaves the VM. Phase 08: on the fresh host the one-line install is refused, changing nothing, for changed metadata, metadata signed by another key, a package changed after signing, an unsigned package, a package signed by another key and an unreachable repository; the careful install (`gpgv`) is checked. Phase 10: the one-line install, with the panel from a file (`OLD_PANEL_RPM`). Phase 13: `oxpanel-update` (refused while the metadata is changed; a panel needing a newer engine refused; then the engine and the newer panel from `PANEL_RPM`, in that order), a plain `dnf upgrade` leaving OxPanel alone, rollback to 0.5.3-1 and 0.5.0 and back, uninstall. Default phases `08 10 13`. |
+| `INSTALL=repo` | | The signed repository. Builds the release (0.5.4-1), the same version as release 2 (0.5.4-2, what an update brings) and the previous release (`OLD_REF`, default `v0.5.0`), and arranges them into repository states signed with a throwaway key (`scripts/test-sign-repo.sh`: `make sign`, `make repo`, `make sign-repo` with the test override). The VM serves them to itself over HTTPS (`https://repo.oxacc.test:9443`, a local authority it trusts, static files only and no directory listings, like GitHub Pages); nothing leaves the VM. Phase 08: on the fresh host the one-line install is refused, changing nothing, for changed metadata, metadata signed by another key, a package changed after signing, an unsigned package, a package signed by another key and an unreachable repository; the careful install (`gpgv`) is checked. Phase 10: the one-line install, with the panel from a file (`OLD_PANEL_RPM`). Phase 13: `oxpanel-update` (refused while the metadata is changed; a panel needing a newer engine refused; then the engine and the newer panel from `PANEL_RPM`, in that order), a plain `dnf upgrade` leaving OxPanel alone, rollback to 0.5.4-1 and 0.5.0 and back, uninstall. Default phases `08 10 13`. |
 | `INSTALL=repo-upgrade` | | A server of the previous release (`OLD_REF=v0.5.0`) installed from its signed folder (`OLD_FROM=bundle`, the default) or by its own `install.sh --repo-url` from a repository (`OLD_FROM=repo`), switched to the repository by the hosted installer (`--update`) and updated with `oxpanel-update`; sites answer and reconcile is clean throughout. Default phases `10 13 30`. |
 | `INSTALL=repo-panel-later` | | The panel added later: needs `PANEL_RPM=…`. The repository is prepared as for `INSTALL=repo`; the panel is test-signed, and also kept unsigned and signed by another key. Phase 10 installs the engine only with the one-line install (`--fail2ban --enable-epel --mail …`), then adds the database browser with `/usr/share/oxpanel/install.sh --yes --only db-browser …`; phase 27 adds the panel by the route `PANEL_LATER_ROUTE` names (`A`, the default: `oxpanel-update --panel-rpm FILE`; `B`: `/usr/share/oxpanel/install.sh --yes --panel-rpm FILE`; `C`: the hosted installer with `--update --panel-rpm FILE`), and runs the other two afterwards. Default phases `10 27 30`. |
 | `INSTALL=product` | | The whole product: needs `PANEL_RPM=/path/oxpanel-panel-X.rpm` (built in the panel's repository). Builds the release with the panel in it (`make dist PANEL_RPM=…`) and runs `install.sh --yes --fail2ban --enable-epel --mail --mail-hostname mail.oxacc.test --no-mail-antivirus` on a host with firewalld (email on from the start), keeping the first administrator's one-time password it prints; asserts a second run changes nothing and creates no second administrator. The test host never reaches out: a unit drop-in sets `OXPANEL_MAIL_PORT25_CHECK=off` and points `OXPANEL_ACME_DIRECTORY_URL` at nothing before the engine first starts, and while phase 25 drives email a firewall rule refuses connections to port 25 of any other host. Default phases `10 25 20 30 60 95`. With `KEEP=1` the panel is also reachable from the workstation at `https://127.0.0.1:8443/` and the VM's port 443 at `127.0.0.1:8444` (a browser, or the panel's Playwright suites with `make ui-e2e-host`). |
@@ -3230,6 +3230,20 @@ The acceptance rig proves the update from 0.5.2 from its folder
 (`INSTALL=upgrade OLD_REF=v0.5.2`) and from the repository
 (`INSTALL=repo-upgrade OLD_REF=v0.5.2 OLD_FROM=bundle|repo`), and the panel added
 later (`INSTALL=repo-panel-later`).
+
+**0.5.3 to 0.5.4** corrects the engine's DNS checks. The engine asked only the first `nameserver` of `/etc/resolv.conf`;
+on a server whose first one does not answer (a provider image's leftover), the
+mail checks said the mail name did not resolve and the reverse-DNS warning
+appeared although DNS was right. Now it asks each in turn (at most three, as the
+system does) and, when none answers, says that the server's resolvers do not
+answer, naming them (§10, "The panel says a name does not resolve, but DNS is
+correct"). `install.sh --check` asks each resolver and names a dead one, and the
+installer warns about it. Update as usual (`sudo oxpanel-update`, or `sudo
+./install.sh --yes` in the 0.5.4 folder): there is nothing to do by hand. The
+`--check` port-80 line reads `port 80 is held by httpd (httpd.service): the
+installer stops`. It also brings serde 1.0.230 (the version before was withdrawn
+by its authors). The acceptance rig proves it on an enforcing VM (phase 19) and the update
+from 0.5.3 (`INSTALL=upgrade OLD_REF=v0.5.3`, `INSTALL=repo-upgrade OLD_REF=v0.5.3`).
 
 **Uninstall the engine, keep the tenants:** `sudo ./install.sh --uninstall` (on a server
 from the repository: `sudo /usr/share/oxpanel/install.sh --uninstall`; asks first;
