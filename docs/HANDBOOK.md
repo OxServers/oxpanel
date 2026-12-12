@@ -677,6 +677,7 @@ whether it changed anything. The manual equivalent is in the section named.
 | dns | optional (`--dns` with `--dns-nameservers`, `--dns-contact`, `--dns-ipv4`/`--dns-ipv6`, or the answers-file keys `dns`, `dns_nameservers`, `dns_contact`, `dns_ipv4`, `dns_ipv6`; the values are never guessed): installs `bind`, `bind-utils` and `publicsuffix-list`, writes the `OXPANEL_DNS_*` lines into its block of `daemon.env`, restarts the daemon, which starts `oxpanel-dns.service`, and asks the server a question on 127.0.0.1:53. **A running or enabled `named.service` stops the run before any change** (it may serve real zones and would hold port 53); `--disable-stock-named` stops and disables it. A later run that does not mention DNS keeps it; `--no-dns` takes the lines out (zones and keys stay) | §9.2 |
 | db-browser | optional (`--db-browser`, `--db-browser-hostname`, answers-file keys `db_browser`, `db_browser_hostname`; off with `--yes` unless asked for): installs phpMyAdmin from EPEL (EPEL must be allowed), empties its location in Nginx's default server, writes `OXPANEL_DB_BROWSER` and `OXPANEL_DB_BROWSER_NAME` into its block of `daemon.env` and restarts the daemon, which takes over phpMyAdmin's configuration and starts `oxpanel-db-browser.service`; asks for its certificate at once. A later run that does not mention it keeps it; `--no-db-browser` takes the lines out | §9.6 |
 | firewall | only if `firewalld` is running: opens `http` and `https` (and `dns`, 53/tcp and 53/udp, with DNS hosting) in the default zone, permanent and runtime. A firewall is never stopped or disabled; other firewalls are yours | §2 |
+| rpcbind | stops, disables and masks `rpcbind.service` and `rpcbind.socket` (port 111): only NFS needs them. Left on when the server uses NFS (an NFS mount, an NFS line in `/etc/fstab`, or `nfs-server` enabled) or with `--keep-rpcbind` (answers file `keep_rpcbind=yes`, remembered). Below: "Swap and rpcbind" | — |
 | fail2ban | optional, see below | §9 |
 | quota | optional, see below | §9.1 |
 | verify | `oxpanel-daemon --check-config`, `oxpanel-ctl host info`, `oxpanel-ctl host reconcile` | §3.4 |
@@ -693,7 +694,7 @@ one can be answered on the command line or in an answers file (`--answers FILE`,
 lines `key=value`, `#` comments; the keys are `fail2ban`, `epel`, `quota`, `reboot`,
 `mariadb`, `php`, `nodejs`, `ignore_ip`, `home_base`, `panel_rpm`, `panel_account`,
 `panel_scopes`, `harden_existing_mariadb`, `mask_php_fpm`, `switch_nodejs`,
-`public_ipv4`, `public_ipv6`, `allow_unsigned`, `php_network`, `swap`, `swap_size`, and those of DNS hosting and email below; options on
+`public_ipv4`, `public_ipv6`, `allow_unsigned`, `php_network`, `swap`, `swap_size`, `keep_rpcbind`, and those of DNS hosting and email below; options on
 the command line win). `--yes` (or running without a terminal) asks nothing and
 takes the safe defaults: **no EPEL, no fail2ban, no change of the boot
 configuration, no reboot**, nothing destructive.
@@ -723,6 +724,18 @@ without one; that choice is remembered, and `--swap` undoes it. Check with
 in `/etc/fstab`, `sudo rm /swapfile`, and run the installer with `--no-swap`
 once (otherwise the next update creates it again). `install.sh --check` says
 what the installer would do.
+
+**rpcbind switched off.** `rpcbind` answers on port 111 and tells anyone who
+asks which "RPC" services run on the server; it is on in many AlmaLinux images
+because the NFS tools need it. Nothing in OxPanel uses it, and an open port 111
+is a classic finding of security scans (it was also used to amplify network
+floods). Every run of the installer (and so `oxpanel-update`) stops it,
+disables it and masks it (so nothing starts it again by accident). It stays on
+when the server uses NFS (an NFS file system is mounted or listed in
+`/etc/fstab`, or `nfs-server` is enabled), and with `--keep-rpcbind`
+(remembered; when an earlier run had switched it off, it is switched back on).
+`--no-keep-rpcbind` switches it off again. `install.sh --check` reports it, and
+`--uninstall` leaves it off (and says how to switch it back on).
 
 **This host's public addresses.** `--public-ipv4 ADDR` / `--public-ipv6 ADDR` (or
 `public_ipv4=` / `public_ipv6=` in the answers file) write `OXPANEL_PUBLIC_IPV4` /
@@ -2955,7 +2968,8 @@ Phases: **05** (`ROOTFS=ext4`) the root file system becomes ext4, then a reboot 
 **40** sandbox: private network/UTS/mount namespaces, seccomp, capability bounding set, read-only `/usr` ·
 **50** `systemctl restart`, `SIGKILL` + auto-restart, a record forced back to `provisioning` is resumed with exactly one `useradd` ·
 **36** (rpm and installer modes) the swap file: in installer mode what the install did is checked first; the swap stage creates `/swapfile` of the size the memory gives (root `0600`, labelled `swapfile_t`, one line in `/etc/fstab`), a second run (even with `--swap-size`) leaves existing swap alone, `--swap-size 1G`, a size that would leave less than 10 GB free (a warning, no file), a `/swapfile` not made by OxPanel left alone, a container (a stand-in `systemd-detect-virt`) skipped with the reason, `--no-swap` remembered and `--swap`; `--check` reports each state ·
-**60** reboot with two tenants and two sites; everything must come back (also the swap file) ·
+**37** (rpm and installer modes) rpcbind: in installer mode the install switched it off (checked first); stopped, disabled and masked (nothing on port 111), a second run changes nothing, `--keep-rpcbind` brings it back and is remembered, an NFS line in `/etc/fstab` keeps it, then off again; `--check` reports each state ·
+**60** reboot with two tenants and two sites; everything must come back (also the swap file, and rpcbind stays off) ·
 **70** soak: N create/destroy cycles, then nothing may be left behind ·
 **80** attacks: from inside a tenant's own PHP, Node.js and Python code, and from the network, try to read
 other tenants and the engine, escape through planted links, exhaust memory, tasks and `/tmp`, outlive

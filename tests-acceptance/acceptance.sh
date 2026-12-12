@@ -171,6 +171,7 @@ run_phase() { # <NN> → script name
     21) run_remote 21-mail-doors "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/21-mail-doors.sh" || rc=$?;;
     35) run_remote 35-php-network "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/35-php-network.sh" || rc=$?;;
     36) run_remote 36-swap "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/36-swap.sh" || rc=$?;;
+    37) run_remote 37-rpcbind "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/37-rpcbind.sh" || rc=$?;;
     # Tier 1 (engine 0.4.0): the database browser.
     23) run_remote 23-tier1-dbbrowser "$INSTALL_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/23-tier1-dbbrowser.sh" || rc=$?;;
     95) run_remote 95-uninstall "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/95-uninstall.sh" || rc=$?;;

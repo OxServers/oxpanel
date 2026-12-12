@@ -72,7 +72,7 @@ OPT_ALLOW_UNSIGNED=""
 OPT_UPDATE=0 OPT_TO="" OPT_CHANNEL="" OPT_FORCE_ROLLBACK=0
 OPT_MARIADB_CLI="" OPT_PHP_CLI="" OPT_NODEJS_CLI=""
 OPT_PHP_NETWORK=""
-OPT_SWAP="" OPT_SWAP_SIZE=""
+OPT_SWAP="" OPT_SWAP_SIZE="" OPT_KEEP_RPCBIND=""
 ENGINE_FROM_REPO=0 ENGINE_REPO_CURRENT=0
 CHOICES_FILE=/var/lib/oxpanel-installer/choices
 PANEL_NAME_BEFORE=""
@@ -154,7 +154,7 @@ General
   --only STAGE[,STAGE]  run only these stages (after preflight), in the usual order; stages:
                         swap nodejs engine selinux nginx mariadb php panel daemon
                         dns mail db-browser
-                        panelweb firewall fail2ban quota verify
+                        panelweb firewall rpcbind fail2ban quota verify
   --force               continue past a conflicting web server or port 80 owner
   --uninstall           remove the engine packages and OxPanel's own
                         configuration; never customers' homes, databases or
@@ -206,6 +206,11 @@ Updates (from the repository; what oxpanel-update runs)
                         until --swap is given
   --swap-size SIZE      the size of the swap file to create, e.g. 2G or 1536M
                         (instead of the size from the memory)
+  --keep-rpcbind        leave rpcbind (the RPC port mapper, port 111) as it is. By
+                        default it is stopped, disabled and masked, because only NFS
+                        needs it; a server that uses NFS (mounted, in /etc/fstab, or
+                        nfs-server enabled) keeps it anyway. Remembered: later runs
+                        keep to it until --no-keep-rpcbind (which switches it off)
   --harden-existing-mariadb
                         also harden a MariaDB that was already installed
                         (removes anonymous accounts and the test database,
@@ -323,6 +328,8 @@ parse_args() {
       --php-network) OPT_PHP_NETWORK=yes;;
       --no-php-network) OPT_PHP_NETWORK=no;;
       --swap) OPT_SWAP=yes;;
+      --keep-rpcbind) OPT_KEEP_RPCBIND=yes;;
+      --no-keep-rpcbind) OPT_KEEP_RPCBIND=no;;
       --no-swap) OPT_SWAP=no;;
       --swap-size) [ $# -ge 2 ] || die "--swap-size needs a size (e.g. 2G)"; OPT_SWAP_SIZE="$2"; shift
                    swap_size_mb "$OPT_SWAP_SIZE" >/dev/null || die "--swap-size: '$OPT_SWAP_SIZE' is not a size from 256M to 64G (e.g. 2G or 1536M)";;
@@ -428,6 +435,7 @@ load_answers() {
       webmail) [ -n "$OPT_MAIL_WEBMAIL" ] || OPT_MAIL_WEBMAIL="$(yesno_value "$key" "$val")";;
       mail_resolver) [ -n "$OPT_MAIL_RESOLVER" ] || OPT_MAIL_RESOLVER="$(yesno_value "$key" "$val")";;
       php_network) [ -n "$OPT_PHP_NETWORK" ] || OPT_PHP_NETWORK="$(yesno_value "$key" "$val")";;
+      keep_rpcbind) [ -n "$OPT_KEEP_RPCBIND" ] || OPT_KEEP_RPCBIND="$(yesno_value "$key" "$val")";;
       swap) [ -n "$OPT_SWAP" ] || OPT_SWAP="$(yesno_value "$key" "$val")";;
       swap_size) [ -n "$OPT_SWAP_SIZE" ] || { swap_size_mb "$val" >/dev/null || die "$OPT_ANSWERS:$n: swap_size: '$val' is not a size from 256M to 64G (e.g. 2G or 1536M)"; OPT_SWAP_SIZE="$val"; };;
       db_browser) [ -n "$OPT_DB_BROWSER" ] || OPT_DB_BROWSER="$(yesno_value "$key" "$val")";;
@@ -499,7 +507,7 @@ session_addr() {
 
 # ------------------------------------------------------------------ stage runner
 STAGES_RUN=0
-ALL_STAGES="swap nodejs engine selinux nginx mariadb php panel daemon dns mail db-browser panelweb firewall fail2ban quota verify"
+ALL_STAGES="swap nodejs engine selinux nginx mariadb php panel daemon dns mail db-browser panelweb firewall rpcbind fail2ban quota verify"
 valid_only() { # every name in the comma-separated list is a stage
   local s
   [ -n "$1" ] || return 1
@@ -1786,6 +1794,55 @@ stage_firewall() {
 }
 
 # ------------------------------------------------------------------ stage: fail2ban
+# ------------------------------------------------------------------ stage: rpcbind
+# rpcbind (the RPC port mapper, port 111 on every address, TCP and UDP) comes
+# with AlmaLinux's NFS tools and is on in many images. Only NFS needs it, and
+# it answers anyone who asks which RPC services run here (and was used to
+# amplify floods over UDP). Switched off, unless this server uses NFS or the
+# operator keeps it (--keep-rpcbind, remembered).
+RPCBIND_MARKER=/var/lib/oxpanel-installer/rpcbind-masked-by-installer
+keep_rpcbind_choice() {
+  if [ -n "$OPT_KEEP_RPCBIND" ]; then printf '%s' "$OPT_KEEP_RPCBIND"; return 0; fi
+  if [ "$(choice_of keep_rpcbind)" = yes ]; then echo yes; else echo no; fi
+}
+rpcbind_present() { [ -e /usr/lib/systemd/system/rpcbind.service ] || [ -e /etc/systemd/system/rpcbind.service ] || installed rpcbind; }
+rpcbind_running() { unit_active rpcbind.service || unit_active rpcbind.socket; }
+rpcbind_masked() { [ "$(systemctl is-enabled rpcbind.service 2>/dev/null)" = masked ] && [ "$(systemctl is-enabled rpcbind.socket 2>/dev/null)" = masked ]; }
+# Why this server needs rpcbind (empty: it does not): NFS mounted, NFS in
+# /etc/fstab, or an NFS server.
+nfs_in_use() {
+  local m
+  m="$(findmnt -rn -t nfs,nfs4 -o TARGET 2>/dev/null | head -1 || true)"
+  if [ -n "$m" ]; then printf 'an NFS file system is mounted on %s' "$m"; return 0; fi
+  m="$(awk '!/^[[:space:]]*#/ && ($3 == "nfs" || $3 == "nfs4") {print $2; exit}' /etc/fstab 2>/dev/null || true)"
+  if [ -n "$m" ]; then printf '/etc/fstab mounts NFS on %s' "$m"; return 0; fi
+  if unit_enabled nfs-server || unit_active nfs-server; then printf 'nfs-server is enabled'; return 0; fi
+}
+stage_rpcbind() {
+  local why u
+  if ! rpcbind_present; then note "rpcbind is not installed: nothing to do"; return 0; fi
+  if [ "$(keep_rpcbind_choice)" = yes ]; then
+    if [ -e "$RPCBIND_MARKER" ]; then
+      # Switched off by an earlier run: back as AlmaLinux has it.
+      run systemctl unmask rpcbind.service rpcbind.socket || return 1
+      run systemctl enable --now rpcbind.socket rpcbind.service || return 1
+      rm -f "$RPCBIND_MARKER"
+      changed "rpcbind unmasked, enabled and started again (--keep-rpcbind)"
+    else note "rpcbind left as it is (--keep-rpcbind, remembered; $(rpcbind_running && echo running || echo not running))"; fi
+    return 0
+  fi
+  why="$(nfs_in_use)"
+  if [ -n "$why" ]; then note "rpcbind left on: this server uses NFS ($why), which needs it"; return 0; fi
+  if rpcbind_masked && ! rpcbind_running; then note "rpcbind is off (masked): nothing listens on port 111"; return 0; fi
+  run systemctl stop rpcbind.socket rpcbind.service || return 1
+  for u in rpcbind.socket rpcbind.service; do
+    if unit_enabled "$u"; then run systemctl disable "$u" || return 1; fi
+  done
+  run systemctl mask rpcbind.socket rpcbind.service || return 1
+  : >"$RPCBIND_MARKER"
+  changed "rpcbind stopped, disabled and masked: nothing listens on port 111 any more (only NFS needs it; --keep-rpcbind keeps it)"
+}
+
 ban_action() {
   if unit_active firewalld; then echo firewallcmd-rich-rules; else echo nftables-multiport; fi
 }
@@ -2376,6 +2433,7 @@ do_uninstall() {
   say "  - /etc/nginx/oxpanel.d and /etc/nginx/conf.d/00-oxpanel.conf (the sites keep being served by Nginx)"
   say "  - /etc/ssh/sshd_config.d/60-oxpanel.conf and /etc/oxpanel-sftp (SFTP confinement and keys)"
   if [ -e "$SWAP_MARKER" ]; then say "  - the swap file $SWAPFILE and its line in /etc/fstab (remove: swapoff $SWAPFILE, delete the line, rm $SWAPFILE)"; fi
+  if [ -e "$RPCBIND_MARKER" ]; then say "  - rpcbind stays off (masked); back on: systemctl unmask rpcbind.service rpcbind.socket; systemctl enable --now rpcbind.socket"; fi
   say "  - DNS hosting data: zones and DNSSEC signing keys in /var/lib/oxpanel-dns, the server's configuration and"
   say "    TSIG/rndc keys in /etc/named/oxpanel, zone records in /var/lib/oxpanel/dns-zones. oxpanel-dns.service went"
   say "    with the package, so THE HOSTED DOMAINS DO NOT RESOLVE until a reinstall (secondaries keep answering"
@@ -2740,6 +2798,16 @@ doctor() {
   for u in iptables ip6tables nftables ufw csf lfd; do if unit_active "$u"; then out="${out:+$out, }$u"; fi; done
   if [ -n "$out" ]; then ck_warn "another firewall is active: $out" "The installer changes only firewalld: open the ports listed above in it yourself, or use firewalld alone."; fi
 
+  # rpcbind (port 111).
+  if rpcbind_present && rpcbind_running; then
+    out="$(nfs_in_use)"
+    if [ -n "$out" ]; then ck_ok "rpcbind runs (port 111): this server uses NFS ($out), so the installer leaves it"
+    elif [ "$(keep_rpcbind_choice)" = yes ]; then ck_ok "rpcbind runs (port 111): --keep-rpcbind, the installer leaves it"
+    elif [ "$ours" -eq 1 ]; then ck_warn "rpcbind runs and listens on port 111, but this server does not use NFS" "Only NFS needs it. The installer of 0.5.5 and later switches it off: sudo oxpanel-update (keep it: --keep-rpcbind)."
+    else ck_ok "rpcbind runs (port 111): the installer stops, disables and masks it (only NFS needs it; --keep-rpcbind keeps it)"; fi
+  elif rpcbind_present && rpcbind_masked; then ck_ok "rpcbind is off (masked): nothing listens on port 111"
+  else ck_ok "rpcbind is not running (port 111 closed)"; fi
+
   ck_head "Network"
   resolver_report
   v=""; [ "$(resolv_nameservers_all)" -le 3 ] || v=" (the first three: the system ignores the others)"
@@ -2977,7 +3045,8 @@ enabled afterwards (fail2ban needs its updates). Disable it later with: dnf conf
   decide_public
   remember_php_network
   remember_choice swap "$(swap_choice)"
-  say "decisions: fail2ban=${OPT_FAIL2BAN:-no} epel=${OPT_EPEL:-no} quota=${OPT_QUOTA:-no} reboot=${OPT_REBOOT:-no} mariadb=$OPT_MARIADB php=$OPT_PHP php_network=$(php_network_choice) swap=$(swap_choice) nodejs=$OPT_NODEJS dns=$(dns_wanted && echo yes || echo no) mail=$(mail_wanted && echo yes || echo no) db_browser=$(dbb_wanted && echo yes || echo no)$([ "$INTERACTIVE" -eq 1 ] && echo ' (interactive)' || echo ' (unattended)')"
+  remember_choice keep_rpcbind "$(keep_rpcbind_choice)"
+  say "decisions: fail2ban=${OPT_FAIL2BAN:-no} epel=${OPT_EPEL:-no} quota=${OPT_QUOTA:-no} reboot=${OPT_REBOOT:-no} mariadb=$OPT_MARIADB php=$OPT_PHP php_network=$(php_network_choice) swap=$(swap_choice) keep_rpcbind=$(keep_rpcbind_choice) nodejs=$OPT_NODEJS dns=$(dns_wanted && echo yes || echo no) mail=$(mail_wanted && echo yes || echo no) db_browser=$(dbb_wanted && echo yes || echo no)$([ "$INTERACTIVE" -eq 1 ] && echo ' (interactive)' || echo ' (unattended)')"
 
   if ! installed php-fpm && [ ! -e "$STATE_DIR/php-fpm-installed-by-installer" ]; then : >"$STATE_DIR/php-fpm-installed-by-installer"; fi
   # The panel's name as the setup tool kept it before anything here changed
@@ -2999,6 +3068,7 @@ enabled afterwards (fail2ban needs its updates). Disable it later with: dnf conf
   stage db-browser "database browser (optional): phpMyAdmin with single sign-on" stage_db_browser
   stage panelweb "panel: HTTPS, service, first administrator (optional)" stage_panelweb
   stage firewall "firewalld: ports 80 and 443 (53 with DNS, mail ports with email, the panel's port)" stage_firewall
+  stage rpcbind  "rpcbind off (only NFS needs it)"               stage_rpcbind
   stage fail2ban "login banning with fail2ban (optional)"         stage_fail2ban
   stage quota    "disk quotas (optional)"                         stage_quota
   stage verify   "final verification"                             stage_verify
@@ -3189,7 +3259,7 @@ finish() {
   fi
   printf 'result=ok\nversion=%s\nchanges=%s\nwarnings=%s\nreboot_required=%s\nfinished=%s\n' "$(cur_version)" "$n" "$w" "$reboot" "$(date -u +%FT%TZ)" >"$STATE_DIR/status"
   # What a full run decided about the optional base components, for --update.
-  if [ -z "$OPT_ONLY" ]; then printf 'mariadb=%s\nphp=%s\nnodejs=%s\nphp_network=%s\nswap=%s\n' "$OPT_MARIADB" "$OPT_PHP" "$OPT_NODEJS" "$(php_network_choice)" "$(swap_choice)" >"$CHOICES_FILE"; fi
+  if [ -z "$OPT_ONLY" ]; then printf 'mariadb=%s\nphp=%s\nnodejs=%s\nphp_network=%s\nswap=%s\nkeep_rpcbind=%s\n' "$OPT_MARIADB" "$OPT_PHP" "$OPT_NODEJS" "$(php_network_choice)" "$(swap_choice)" "$(keep_rpcbind_choice)" >"$CHOICES_FILE"; fi
   if [ -n "$(repo_marker root)" ]; then
     say "Updates come from $(repo_marker root) (channel $(repo_marker channel)): sudo oxpanel-update   (oxpanel-update --check: only look)"
   fi

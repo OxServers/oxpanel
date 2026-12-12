@@ -8,6 +8,9 @@ eventually "nginx active after boot" 60 1 systemctl -q is-active nginx
 if grep -q '^/swapfile none swap ' /etc/fstab; then
   eventually "the installer's swap file is on again after boot (/etc/fstab)" 30 1 bash -c "swapon --show=NAME --noheadings | grep -qx /swapfile"
 fi
+if [ -e /var/lib/oxpanel-installer/rpcbind-masked-by-installer ]; then
+  check "rpcbind stayed off across the reboot (nothing on port 111)" bash -c "! systemctl -q is-active rpcbind.service && ! systemctl -q is-active rpcbind.socket && test -z \"\$(ss -Hlntu 'sport = :111')\""
+fi
 check "socket back with correct perms" test "$(stat -c '%U:%G %a' /run/oxpanel/oxpanel.sock)" = "root:oxpanel 660"
 check "tenant list identical" bash -c "diff <(oxpanel-ctl tenant list) tenants.pre"
 check "vhost list identical" bash -c "diff <(oxpanel-ctl vhost list) vhosts.pre"

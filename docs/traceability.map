@@ -1065,6 +1065,12 @@
   sh tests-acceptance/phases/36-swap.sh --no-swap: no swap file
   sh tests-acceptance/phases/36-swap.sh --check: [!] no swap, and the installer creates $WANT MB
   sh tests-acceptance/phases/60-reboot-post.sh the installer's swap file is on again after boot (/etc/fstab)
+[Operations] rpcbind switched off
+  sh tests-acceptance/phases/37-rpcbind.sh the rpcbind stage stops, disables and masks it
+  sh tests-acceptance/phases/37-rpcbind.sh --keep-rpcbind after it was switched off: back on
+  sh tests-acceptance/phases/37-rpcbind.sh a server with NFS in /etc/fstab keeps rpcbind, and the run says why
+  sh tests-acceptance/phases/37-rpcbind.sh --check: [✓] rpcbind is off (masked)
+  sh tests-acceptance/phases/60-reboot-post.sh rpcbind stayed off across the reboot (nothing on port 111)
 [Operations] Release and installer
   sh tests-acceptance/phases/17-installer-options.sh an unknown stage in --only is refused (a typo never runs nothing quietly)
   sh tests-acceptance/phases/17-installer-options.sh --only dns,firewall (the handbook's command) opens 53 for it
