@@ -665,6 +665,7 @@ whether it changed anything. The manual equivalent is in the section named.
 | Stage | What it does | By hand |
 |---|---|---|
 | preflight | root, AlmaLinux 9, x86_64, SELinux mode, 2 GiB free on `/var`; asks each resolver of `/etc/resolv.conf` and warns (and goes on) when one does not answer; stops if Apache `httpd` is enabled/running or something other than Nginx owns port 80 (`--force` overrides); notes an existing Nginx `default_server` and turns the engine's own off; checks the signature and checksum of every OxPanel package of the run (above) | §2 |
+| swap | only on a server with no swap at all: creates the swap file `/swapfile` (2 GB with up to 2 GB of memory, as much as the memory up to 4 GB, 4 GB above; `--swap-size`), private to root (mode 0600), labelled for SELinux, switched on and written into `/etc/fstab`. Existing swap is never touched; no file when it would leave less than 10 GB free (a warning) or where swap files cannot work (a container, btrfs; the run says so). `--no-swap` (answers file `swap=no`) creates none and is remembered. Below: "Swap and rpcbind" | — |
 | nodejs | enables the `nodejs:22` module stream, installs `nodejs` and `npm` (an older Node.js already installed is left alone unless `--switch-nodejs`) | §3.2 |
 | engine | `dnf install` of the RPM (an upgrade if one is installed; never a downgrade), plus `openssh-server` and `xfsprogs` | §3.1 |
 | selinux | the booleans `httpd_enable_homedirs`, `httpd_read_user_content`, `httpd_unified`; `httpd_can_network_connect` (customers' PHP may connect out) unless `--no-php-network` (answers file `php_network=no`), which leaves it as it is and is remembered in `/var/lib/oxpanel-installer/choices` until `--php-network`; loads the `oxpanel` policy module | §3.2 |
@@ -692,7 +693,7 @@ one can be answered on the command line or in an answers file (`--answers FILE`,
 lines `key=value`, `#` comments; the keys are `fail2ban`, `epel`, `quota`, `reboot`,
 `mariadb`, `php`, `nodejs`, `ignore_ip`, `home_base`, `panel_rpm`, `panel_account`,
 `panel_scopes`, `harden_existing_mariadb`, `mask_php_fpm`, `switch_nodejs`,
-`public_ipv4`, `public_ipv6`, `allow_unsigned`, `php_network`, and those of DNS hosting and email below; options on
+`public_ipv4`, `public_ipv6`, `allow_unsigned`, `php_network`, `swap`, `swap_size`, and those of DNS hosting and email below; options on
 the command line win). `--yes` (or running without a terminal) asks nothing and
 takes the safe defaults: **no EPEL, no fail2ban, no change of the boot
 configuration, no reboot**, nothing destructive.
@@ -702,6 +703,26 @@ sudo ./install.sh --yes --fail2ban --enable-epel --quota --reboot
 printf 'fail2ban=yes\nepel=yes\nquota=yes\nreboot=no\nignore_ip=203.0.113.5\n' > answers
 sudo ./install.sh --yes --answers answers
 ```
+
+**A swap file, when the server has no swap.** Swap is disk space the system may
+use when memory runs short. Without any, a short peak (a package update, a big
+import, a mail virus scanner loading) makes the kernel stop a program to free
+memory, often MariaDB; with a little swap the server only slows down for a
+moment. Many cloud images come without swap, so every run of the installer
+(and so `oxpanel-update`) creates `/swapfile` on a server that has none: 2 GB
+on a server with up to 2 GB of memory, as much as the memory between 2 and
+4 GB, and 4 GB on bigger servers (`--swap-size 3G` chooses another size). The
+file can be read by root only, carries SELinux's label for swap files, and is
+listed in `/etc/fstab`, so it is used again after a reboot. The installer
+never touches swap that is already there (a partition, a file, or swap in
+memory), never fills the disk (no file when less than 10 GB would be left
+free: a warning says so), and makes none where a swap file cannot work (a
+container, or a btrfs root: the run says why). `--no-swap` keeps the server
+without one; that choice is remembered, and `--swap` undoes it. Check with
+`swapon --show`. To remove the file: `sudo swapoff /swapfile`, delete its line
+in `/etc/fstab`, `sudo rm /swapfile`, and run the installer with `--no-swap`
+once (otherwise the next update creates it again). `install.sh --check` says
+what the installer would do.
 
 **This host's public addresses.** `--public-ipv4 ADDR` / `--public-ipv6 ADDR` (or
 `public_ipv4=` / `public_ipv6=` in the answers file) write `OXPANEL_PUBLIC_IPV4` /
@@ -2900,7 +2921,8 @@ Phases: **05** (`ROOTFS=ext4`) the root file system becomes ext4, then a reboot 
 **35** (rpm and installer modes, after 30) customers' PHP connecting out under enforcing: from a customer's PHP page HTTPS on 443 (a TLS handshake), a non-standard port, an SMTP greeting, a database port and `mail()`, to listeners on the VM's own address; all work as installed (`httpd_can_network_connect` on); `--no-php-network` leaves the boolean off, the connections out are denied (only `php-fpm` `name_connect` denials, counted) while `mail()` still works; a later run remembers the choice; `--php-network` switches it on; `--check` reports each state ·
 **40** sandbox: private network/UTS/mount namespaces, seccomp, capability bounding set, read-only `/usr` ·
 **50** `systemctl restart`, `SIGKILL` + auto-restart, a record forced back to `provisioning` is resumed with exactly one `useradd` ·
-**60** reboot with two tenants and two sites; everything must come back ·
+**36** (rpm and installer modes) the swap file: in installer mode what the install did is checked first; the swap stage creates `/swapfile` of the size the memory gives (root `0600`, labelled `swapfile_t`, one line in `/etc/fstab`), a second run (even with `--swap-size`) leaves existing swap alone, `--swap-size 1G`, a size that would leave less than 10 GB free (a warning, no file), a `/swapfile` not made by OxPanel left alone, a container (a stand-in `systemd-detect-virt`) skipped with the reason, `--no-swap` remembered and `--swap`; `--check` reports each state ·
+**60** reboot with two tenants and two sites; everything must come back (also the swap file) ·
 **70** soak: N create/destroy cycles, then nothing may be left behind ·
 **80** attacks: from inside a tenant's own PHP, Node.js and Python code, and from the network, try to read
 other tenants and the engine, escape through planted links, exhaust memory, tasks and `/tmp`, outlive

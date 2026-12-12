@@ -5,6 +5,9 @@ echo "== phase 60: reboot — verifying"
 check "boot id changed (a real reboot happened)" test "$(cat /proc/sys/kernel/random/boot_id)" != "$(cat boot_id.pre)"
 eventually "oxpanel-daemon active after boot" 60 1 daemon_active
 eventually "nginx active after boot" 60 1 systemctl -q is-active nginx
+if grep -q '^/swapfile none swap ' /etc/fstab; then
+  eventually "the installer's swap file is on again after boot (/etc/fstab)" 30 1 bash -c "swapon --show=NAME --noheadings | grep -qx /swapfile"
+fi
 check "socket back with correct perms" test "$(stat -c '%U:%G %a' /run/oxpanel/oxpanel.sock)" = "root:oxpanel 660"
 check "tenant list identical" bash -c "diff <(oxpanel-ctl tenant list) tenants.pre"
 check "vhost list identical" bash -c "diff <(oxpanel-ctl vhost list) vhosts.pre"

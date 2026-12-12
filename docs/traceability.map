@@ -1049,6 +1049,15 @@
   sh tests-acceptance/phases/27-panel-later.sh it printed the first administrator and a one-time password
   sh tests-acceptance/phases/27-panel-later.sh login banning set up at install is reported as running, not as missing
   sh tests-acceptance/phases/10-install.sh only that stage ran (after the preflight), from the package
+[Operations] Swap file
+  sh tests-acceptance/phases/36-swap.sh the swap stage creates it
+  sh tests-acceptance/phases/36-swap.sh it is on: $WANT MB, root 0600, swapfile_t, one line in /etc/fstab
+  sh tests-acceptance/phases/36-swap.sh a second run (even with --swap-size) changes nothing: existing swap is left
+  sh tests-acceptance/phases/36-swap.sh a size that would leave less than 10 GB free: a warning, no file
+  sh tests-acceptance/phases/36-swap.sh in a container: no swap file, and the run says why
+  sh tests-acceptance/phases/36-swap.sh --no-swap: no swap file
+  sh tests-acceptance/phases/36-swap.sh --check: [!] no swap, and the installer creates $WANT MB
+  sh tests-acceptance/phases/60-reboot-post.sh the installer's swap file is on again after boot (/etc/fstab)
 [Operations] Release and installer
   sh tests-acceptance/phases/17-installer-options.sh an unknown stage in --only is refused (a typo never runs nothing quietly)
   sh tests-acceptance/phases/17-installer-options.sh --only dns,firewall (the handbook's command) opens 53 for it

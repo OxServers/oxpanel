@@ -72,6 +72,7 @@ OPT_ALLOW_UNSIGNED=""
 OPT_UPDATE=0 OPT_TO="" OPT_CHANNEL="" OPT_FORCE_ROLLBACK=0
 OPT_MARIADB_CLI="" OPT_PHP_CLI="" OPT_NODEJS_CLI=""
 OPT_PHP_NETWORK=""
+OPT_SWAP="" OPT_SWAP_SIZE=""
 ENGINE_FROM_REPO=0 ENGINE_REPO_CURRENT=0
 CHOICES_FILE=/var/lib/oxpanel-installer/choices
 PANEL_NAME_BEFORE=""
@@ -151,8 +152,8 @@ General
                         (exit 1 when there is a problem). With --update: only say
                         what the update would change
   --only STAGE[,STAGE]  run only these stages (after preflight), in the usual order; stages:
-                        nodejs engine selinux nginx mariadb php panel daemon dns
-                        mail db-browser
+                        swap nodejs engine selinux nginx mariadb php panel daemon
+                        dns mail db-browser
                         panelweb firewall fail2ban quota verify
   --force               continue past a conflicting web server or port 80 owner
   --uninstall           remove the engine packages and OxPanel's own
@@ -197,6 +198,14 @@ Updates (from the repository; what oxpanel-update runs)
                         the web server's domain) may open connections out, as
                         WordPress updates, payment and mail APIs need. Remembered:
                         later runs keep it until --php-network is given
+  --no-swap             do not create a swap file. By default, on a server with no
+                        swap at all, the installer creates /swapfile (2 GB with up to
+                        2 GB of memory, as much as the memory up to 4 GB, 4 GB above),
+                        unless that would leave less than 10 GB free. Existing swap is
+                        never touched. Remembered: later runs and updates keep to it
+                        until --swap is given
+  --swap-size SIZE      the size of the swap file to create, e.g. 2G or 1536M
+                        (instead of the size from the memory)
   --harden-existing-mariadb
                         also harden a MariaDB that was already installed
                         (removes anonymous accounts and the test database,
@@ -313,6 +322,10 @@ parse_args() {
       --harden-existing-mariadb) OPT_HARDEN_EXISTING=yes;;
       --php-network) OPT_PHP_NETWORK=yes;;
       --no-php-network) OPT_PHP_NETWORK=no;;
+      --swap) OPT_SWAP=yes;;
+      --no-swap) OPT_SWAP=no;;
+      --swap-size) [ $# -ge 2 ] || die "--swap-size needs a size (e.g. 2G)"; OPT_SWAP_SIZE="$2"; shift
+                   swap_size_mb "$OPT_SWAP_SIZE" >/dev/null || die "--swap-size: '$OPT_SWAP_SIZE' is not a size from 256M to 64G (e.g. 2G or 1536M)";;
       --fail2ban) OPT_FAIL2BAN=yes;;
       --no-fail2ban) OPT_FAIL2BAN=no;;
       --enable-epel) OPT_EPEL=yes;;
@@ -415,6 +428,8 @@ load_answers() {
       webmail) [ -n "$OPT_MAIL_WEBMAIL" ] || OPT_MAIL_WEBMAIL="$(yesno_value "$key" "$val")";;
       mail_resolver) [ -n "$OPT_MAIL_RESOLVER" ] || OPT_MAIL_RESOLVER="$(yesno_value "$key" "$val")";;
       php_network) [ -n "$OPT_PHP_NETWORK" ] || OPT_PHP_NETWORK="$(yesno_value "$key" "$val")";;
+      swap) [ -n "$OPT_SWAP" ] || OPT_SWAP="$(yesno_value "$key" "$val")";;
+      swap_size) [ -n "$OPT_SWAP_SIZE" ] || { swap_size_mb "$val" >/dev/null || die "$OPT_ANSWERS:$n: swap_size: '$val' is not a size from 256M to 64G (e.g. 2G or 1536M)"; OPT_SWAP_SIZE="$val"; };;
       db_browser) [ -n "$OPT_DB_BROWSER" ] || OPT_DB_BROWSER="$(yesno_value "$key" "$val")";;
       db_browser_hostname) [ -n "$OPT_DB_BROWSER_HOSTNAME" ] || OPT_DB_BROWSER_HOSTNAME="$val";;
       allow_unsigned) [ -n "$OPT_ALLOW_UNSIGNED" ] || OPT_ALLOW_UNSIGNED="$(yesno_value "$key" "$val")";;
@@ -484,7 +499,7 @@ session_addr() {
 
 # ------------------------------------------------------------------ stage runner
 STAGES_RUN=0
-ALL_STAGES="nodejs engine selinux nginx mariadb php panel daemon dns mail db-browser panelweb firewall fail2ban quota verify"
+ALL_STAGES="swap nodejs engine selinux nginx mariadb php panel daemon dns mail db-browser panelweb firewall fail2ban quota verify"
 valid_only() { # every name in the comma-separated list is a stage
   local s
   [ -n "$1" ] || return 1
@@ -848,6 +863,125 @@ KEY
 }
 
 rpm_field() { rpm -qp --qf "%{$2}" "$1" 2>/dev/null; }
+
+# ------------------------------------------------------------------ remembered choices
+# choice_of <key>: the value a run recorded in the choices file (empty: none).
+choice_of() { sed -n "s/^$1=//p" "$CHOICES_FILE" 2>/dev/null | tail -1; }
+# remember_choice <key> <value>: keep one choice for later runs and updates.
+remember_choice() {
+  mkdir -p "$STATE_DIR"
+  if [ -r "$CHOICES_FILE" ]; then
+    { grep -v "^$1=" "$CHOICES_FILE" || true; printf '%s=%s\n' "$1" "$2"; } >"$CHOICES_FILE.new" && mv -f "$CHOICES_FILE.new" "$CHOICES_FILE"
+  else printf '%s=%s\n' "$1" "$2" >"$CHOICES_FILE"; fi
+}
+
+# ------------------------------------------------------------------ stage: swap
+# A server with no swap at all gets a swap file: without one, a peak of
+# memory (a dnf transaction, a big import, ClamAV loading its signatures)
+# makes the kernel kill a process (often MariaDB) instead of slowing down.
+# Existing swap (a partition, a file, zram) is never touched.
+SWAPFILE=/swapfile
+SWAP_MARKER=/var/lib/oxpanel-installer/swapfile-by-installer
+SWAP_MIN_LEFT_MB=10240
+# swap_size_mb <SIZE>: 2G, 1536M (also lower case) -> megabytes; fails when
+# not a size from 256 MB to 64 GB.
+swap_size_mb() {
+  local n
+  case "$1" in
+    *[Gg]) n="${1%[Gg]}"; case "$n" in ''|*[!0-9]*) return 1;; esac; n=$((10#$n * 1024));;
+    *[Mm]) n="${1%[Mm]}"; case "$n" in ''|*[!0-9]*) return 1;; esac; n=$((10#$n));;
+    *) return 1;;
+  esac
+  [ "$n" -ge 256 ] && [ "$n" -le 65536 ] || return 1
+  printf '%s' "$n"
+}
+swap_choice() {
+  if [ -n "$OPT_SWAP" ]; then printf '%s' "$OPT_SWAP"; return 0; fi
+  if [ "$(choice_of swap)" = no ]; then echo no; else echo yes; fi
+}
+mem_mb() { awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0; }
+# (rounded up: the kernel counts one page less than the file or partition, its header)
+swap_active_mb() { awk 'NR > 1 {kb += $3} END {print int((kb + 1023) / 1024)}' /proc/swaps 2>/dev/null || echo 0; }
+swap_active() { [ "$(awk 'NR > 1' /proc/swaps 2>/dev/null | wc -l)" -gt 0 ]; }
+swap_in_fstab() { awk '!/^[[:space:]]*#/ && $3 == "swap" {f = 1} END {exit !f}' /etc/fstab 2>/dev/null; }
+# The size to create: --swap-size, else 2 GB with up to 2 GB of memory, as
+# much as the memory (rounded up to 256 MB) up to 4 GB, and 4 GB above that.
+swap_wanted_mb() {
+  local m
+  if [ -n "$OPT_SWAP_SIZE" ]; then swap_size_mb "$OPT_SWAP_SIZE"; return 0; fi
+  m="$(mem_mb)"
+  if [ "$m" -le 2048 ]; then echo 2048
+  elif [ "$m" -le 4096 ]; then echo $(( (m + 255) / 256 * 256 ))
+  else echo 4096; fi
+}
+# Why a swap file cannot work on this server (empty: it can).
+swap_unsupported() {
+  local v f
+  v="$(systemd-detect-virt -c 2>/dev/null || true)"
+  if [ -n "$v" ] && [ "$v" != none ]; then printf 'this server is a container (%s): its swap is the host'"'"'s business' "$v"; return 0; fi
+  if [ -e /proc/user_beancounters ]; then printf 'this server is an OpenVZ/Virtuozzo container: its swap is the host'"'"'s business'; return 0; fi
+  if ! command -v mkswap >/dev/null || ! command -v swapon >/dev/null; then printf 'mkswap or swapon is missing'; return 0; fi
+  f="$(findmnt -no FSTYPE --target "$(dirname "$SWAPFILE")" 2>/dev/null || true)"
+  case "$f" in
+    xfs|ext4|ext3|ext2) ;;
+    btrfs) printf 'the root file system is btrfs (a swap file there needs a file system layout of its own)';;
+    *) printf 'the root file system is %s (a swap file is made only on XFS or ext4)' "${f:-unknown}";;
+  esac
+}
+# What the swap stage would do, one word and its details:
+#   off | active MB | fstab | unsupported REASON | foreign | space MB LEFT | create MB
+swap_plan() {
+  local why mb avail
+  if [ "$(swap_choice)" = no ]; then echo off; return 0; fi
+  if swap_active; then echo "active $(swap_active_mb)"; return 0; fi
+  if swap_in_fstab; then echo fstab; return 0; fi
+  why="$(swap_unsupported)"
+  if [ -n "$why" ]; then echo "unsupported $why"; return 0; fi
+  if [ -e "$SWAPFILE" ] && [ ! -e "$SWAP_MARKER" ]; then echo foreign; return 0; fi
+  mb="$(swap_wanted_mb)"
+  avail="$(df -Pm "$(dirname "$SWAPFILE")" | awk 'NR==2{print $4}')"
+  # A file left by an interrupted run of this stage is made again: its room counts as free.
+  if [ -f "$SWAPFILE" ]; then avail=$(( avail + $(du -m "$SWAPFILE" | cut -f1) )); fi
+  if [ $(( avail - mb )) -lt "$SWAP_MIN_LEFT_MB" ]; then echo "space $mb $(( avail - mb ))"; return 0; fi
+  echo "create $mb"
+}
+stage_swap() {
+  local plan w1 w2 rest
+  plan="$(swap_plan)"; read -r w1 w2 rest <<<"$plan"
+  case "$w1" in
+    off) note "no swap file (--no-swap, remembered; --swap creates one)"; return 0;;
+    active) note "swap already on ($w2 MB in total): left as it is"; return 0;;
+    fstab) note "/etc/fstab names swap (not on at the moment): left as it is"; return 0;;
+    unsupported) note "no swap file: ${plan#unsupported }"; return 0;;
+    foreign) warn "no swap file created: $SWAPFILE exists, is not in use and was not made by OxPanel (switch it on yourself, or remove it and run the installer again)"; return 0;;
+    space) warn "no swap file created: a $w2 MB swap file would leave only $rest MB free on $(dirname "$SWAPFILE") (the installer keeps 10 GB free). Free some space, choose a smaller size with --swap-size, or --no-swap"; return 0;;
+    create) ;;
+    *) die "swap: unexpected plan '$plan'";;
+  esac
+  # Marked first: an interrupted run finds its own half-made file and makes it again.
+  : >"$SWAP_MARKER"
+  rm -f "$SWAPFILE"
+  # Private from the first byte (it will hold pieces of every process's memory).
+  ( umask 077; run dd if=/dev/zero of="$SWAPFILE" bs=1M count="$w2" status=none ) || { rm -f "$SWAPFILE"; return 1; }
+  run chown root:root "$SWAPFILE" || return 1
+  run chmod 0600 "$SWAPFILE" || return 1
+  run mkswap "$SWAPFILE" || return 1
+  if quiet selinuxenabled; then
+    # The policy's label for swap files, kept for a relabel too (semanage:
+    # policycoreutils-python-utils, which the engine package needs anyway).
+    if ! command -v semanage >/dev/null; then run dnf -y -q install policycoreutils-python-utils || true; fi
+    if ! matchpathcon -n "$SWAPFILE" 2>/dev/null | grep -q ':swapfile_t:' && command -v semanage >/dev/null; then
+      run semanage fcontext -a -t swapfile_t "$SWAPFILE" || return 1
+    fi
+    if matchpathcon -n "$SWAPFILE" 2>/dev/null | grep -q ':swapfile_t:'; then run restorecon "$SWAPFILE" || return 1
+    else run chcon -t swapfile_t "$SWAPFILE" || return 1; fi
+  fi
+  run swapon "$SWAPFILE" || return 1
+  if ! awk -v f="$SWAPFILE" '!/^[[:space:]]*#/ && $1 == f {x = 1} END {exit !x}' /etc/fstab; then
+    printf '%s none swap defaults 0 0\n' "$SWAPFILE" >>/etc/fstab
+  fi
+  changed "swap file $SWAPFILE created ($w2 MB, mode 0600, label swapfile_t), switched on and added to /etc/fstab"
+}
 
 # ------------------------------------------------------------------ stage: nodejs
 stage_nodejs() {
@@ -2241,6 +2375,7 @@ do_uninstall() {
   say "  - backups: /var/lib/oxpanel-backups; certificates and keys: /etc/pki/oxpanel"
   say "  - /etc/nginx/oxpanel.d and /etc/nginx/conf.d/00-oxpanel.conf (the sites keep being served by Nginx)"
   say "  - /etc/ssh/sshd_config.d/60-oxpanel.conf and /etc/oxpanel-sftp (SFTP confinement and keys)"
+  if [ -e "$SWAP_MARKER" ]; then say "  - the swap file $SWAPFILE and its line in /etc/fstab (remove: swapoff $SWAPFILE, delete the line, rm $SWAPFILE)"; fi
   say "  - DNS hosting data: zones and DNSSEC signing keys in /var/lib/oxpanel-dns, the server's configuration and"
   say "    TSIG/rndc keys in /etc/named/oxpanel, zone records in /var/lib/oxpanel/dns-zones. oxpanel-dns.service went"
   say "    with the package, so THE HOSTED DOMAINS DO NOT RESOLVE until a reinstall (secondaries keep answering"
@@ -2490,7 +2625,17 @@ doctor() {
   fi
   # MemTotal is a little below the size the provider sells.
   if [ "${mem:-0}" -ge $((need_mem * 90 / 100)) ]; then ck_ok "memory: $mem MB"
-  else ck_warn "memory: $mem MB, less than the $need_mem MB that $v want" "The install goes on; services may be slow or stopped for lack of memory. Choose a bigger plan, or add swap."; fi
+  else ck_warn "memory: $mem MB, less than the $need_mem MB that $v want" "The install goes on; services may be slow or stopped for lack of memory. Choose a bigger plan (swap, below, only helps through short peaks)."; fi
+  v="$(swap_plan)"
+  case "$v" in
+    active*) ck_ok "swap: $(swap_active_mb) MB (left as it is)";;
+    fstab) ck_warn "swap: none on, but /etc/fstab names some" "The installer leaves it so. Switch it on: swapon -a";;
+    off) ck_warn "swap: none (--no-swap: the installer creates no swap file)" "Without swap, a peak of memory makes the kernel stop a process (often MariaDB). --swap: the installer creates one.";;
+    unsupported*) ck_warn "swap: none, and the installer cannot create a swap file here" "${v#unsupported }.";;
+    foreign) ck_warn "swap: none; $SWAPFILE exists but is not in use (not made by OxPanel)" "The installer creates no swap file over it: switch it on yourself (swapon $SWAPFILE, and a line in /etc/fstab) or remove it.";;
+    space*) ck_warn "swap: none, and not enough room for a swap file" "A $(echo "$v" | awk '{print $2}') MB swap file would leave $(echo "$v" | awk '{print $3}') MB free (the installer keeps 10 GB free): it creates none. Free some space, or choose a size: --swap-size.";;
+    create*) ck_warn "swap: none; the installer creates a swap file of $(echo "$v" | awk '{print $2}') MB ($SWAPFILE)" "Without swap, a peak of memory makes the kernel stop a process (often MariaDB). --no-swap: no swap file; --swap-size: another size.";;
+  esac
   free_mb="$(free_mb_var)"
   if [ "${free_mb:-0}" -lt "$MIN_FREE_MB" ]; then ck_bad "only ${free_mb} MB free on /var (the installer stops below ${MIN_FREE_MB} MB)" "Free some space or choose a bigger disk."
   else ck_ok "free space on /var: ${free_mb} MB"; fi
@@ -2831,13 +2976,15 @@ enabled afterwards (fail2ban needs its updates). Disable it later with: dnf conf
   decide_db_browser
   decide_public
   remember_php_network
-  say "decisions: fail2ban=${OPT_FAIL2BAN:-no} epel=${OPT_EPEL:-no} quota=${OPT_QUOTA:-no} reboot=${OPT_REBOOT:-no} mariadb=$OPT_MARIADB php=$OPT_PHP php_network=$(php_network_choice) nodejs=$OPT_NODEJS dns=$(dns_wanted && echo yes || echo no) mail=$(mail_wanted && echo yes || echo no) db_browser=$(dbb_wanted && echo yes || echo no)$([ "$INTERACTIVE" -eq 1 ] && echo ' (interactive)' || echo ' (unattended)')"
+  remember_choice swap "$(swap_choice)"
+  say "decisions: fail2ban=${OPT_FAIL2BAN:-no} epel=${OPT_EPEL:-no} quota=${OPT_QUOTA:-no} reboot=${OPT_REBOOT:-no} mariadb=$OPT_MARIADB php=$OPT_PHP php_network=$(php_network_choice) swap=$(swap_choice) nodejs=$OPT_NODEJS dns=$(dns_wanted && echo yes || echo no) mail=$(mail_wanted && echo yes || echo no) db_browser=$(dbb_wanted && echo yes || echo no)$([ "$INTERACTIVE" -eq 1 ] && echo ' (interactive)' || echo ' (unattended)')"
 
   if ! installed php-fpm && [ ! -e "$STATE_DIR/php-fpm-installed-by-installer" ]; then : >"$STATE_DIR/php-fpm-installed-by-installer"; fi
   # The panel's name as the setup tool kept it before anything here changed
   # (the panel stage may upgrade the panel, whose package then derives one).
   # (No panel, no file: under pipefail a failed sed would end the run.)
   PANEL_NAME_BEFORE="$(sed -n 's/^NAME=//p' /etc/oxpanel-panel/setup.conf 2>/dev/null | tail -1 || true)"
+  stage swap     "swap file (when the server has no swap)"       stage_swap
   stage nodejs   "Node.js 22 module stream"                      stage_nodejs
   stage engine   "OxPanel engine package"                        stage_engine
   if stage_selected engine; then maybe_reexec; fi
@@ -3042,7 +3189,7 @@ finish() {
   fi
   printf 'result=ok\nversion=%s\nchanges=%s\nwarnings=%s\nreboot_required=%s\nfinished=%s\n' "$(cur_version)" "$n" "$w" "$reboot" "$(date -u +%FT%TZ)" >"$STATE_DIR/status"
   # What a full run decided about the optional base components, for --update.
-  if [ -z "$OPT_ONLY" ]; then printf 'mariadb=%s\nphp=%s\nnodejs=%s\nphp_network=%s\n' "$OPT_MARIADB" "$OPT_PHP" "$OPT_NODEJS" "$(php_network_choice)" >"$CHOICES_FILE"; fi
+  if [ -z "$OPT_ONLY" ]; then printf 'mariadb=%s\nphp=%s\nnodejs=%s\nphp_network=%s\nswap=%s\n' "$OPT_MARIADB" "$OPT_PHP" "$OPT_NODEJS" "$(php_network_choice)" "$(swap_choice)" >"$CHOICES_FILE"; fi
   if [ -n "$(repo_marker root)" ]; then
     say "Updates come from $(repo_marker root) (channel $(repo_marker channel)): sudo oxpanel-update   (oxpanel-update --check: only look)"
   fi
