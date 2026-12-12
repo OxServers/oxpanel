@@ -2051,6 +2051,18 @@ disabled: both want port 53).
 e.g. `ns1.example.net` and `ns2.example.net`; this host's public address(es);
 port 53 open for TCP *and* UDP; ideally a second server as secondary (below).
 
+**The easy way: the installer.** It installs BIND, writes the settings below
+and opens port 53 in firewalld, in one command:
+
+```sh
+# a server installed from the repository:
+sudo bash /usr/share/oxpanel/install.sh --yes --only dns,firewall --dns --dns-nameservers ns1.example.net,ns2.example.net --dns-contact hostmaster@example.net --dns-ipv4 203.0.113.10
+# a server installed from a release folder (in that folder):
+sudo ./install.sh --yes --only dns,firewall --dns --dns-nameservers ns1.example.net,ns2.example.net --dns-contact hostmaster@example.net --dns-ipv4 203.0.113.10
+```
+
+By hand, the same:
+
 ```sh
 # The RPM recommends these; install them if they are missing.
 sudo dnf -y install bind bind-utils publicsuffix-list
@@ -2240,7 +2252,13 @@ them is signed with a new key, i.e. a new DS at the registrar).
 
 Email is an optional component (design record:
 `docs/superpowers/specs/2026-11-15-mail-design.md`). Install it with the
-installer — on a new host or on an installed one:
+installer — on a new host or on an installed one.
+
+*Which `install.sh`:* `sudo ./install.sh` below is for a server installed
+from a release folder (run it in that folder). On a server installed from the
+repository (the one-line `curl … | sudo bash`) the installer is
+`/usr/share/oxpanel/install.sh`: type `sudo bash /usr/share/oxpanel/install.sh`
+instead of `sudo ./install.sh` (§3.0, "Where the installer is").
 
 ```sh
 sudo ./install.sh --only mail --mail --mail-hostname mail.example.net --enable-epel
@@ -2583,7 +2601,13 @@ What an operator should know:
 
 Customers open phpMyAdmin from the panel and land in their own databases
 without typing a password; they never learn one. It is an optional component,
-off until you switch it on:
+off until you switch it on.
+
+*Which `install.sh`:* `sudo ./install.sh` below is for a server installed
+from a release folder (run it in that folder). On a server installed from the
+repository (the one-line `curl … | sudo bash`) the installer is
+`/usr/share/oxpanel/install.sh`: type `sudo bash /usr/share/oxpanel/install.sh`
+instead of `sudo ./install.sh` (§3.0, "Where the installer is").
 
 ```sh
 sudo ./install.sh --yes --only db-browser --db-browser --db-browser-hostname db.example.net --enable-epel
