@@ -1,4 +1,4 @@
-# OxPanel engine — feature list (v0.5.4)
+# OxPanel engine — feature list (v0.5.5)
 
 This is what `oxpanel-daemon` **does today**, as verified by the test suites
 (`make test`, `make integration`). Anything not listed here is not implemented;

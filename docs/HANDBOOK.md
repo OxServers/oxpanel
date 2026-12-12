@@ -1,6 +1,6 @@
 # OxPanel engine handbook
 
-Installation, configuration and operation of `oxpanel-daemon` v0.5.4 on
+Installation, configuration and operation of `oxpanel-daemon` v0.5.5 on
 AlmaLinux 9. Every command in this handbook has been run as written; where a
 step is only verifiable on a real host (SELinux, `PrivateNetwork`) that is said.
 
@@ -249,7 +249,7 @@ XFS disk limits need one reboot. (The test server's own lines about its test
 signing key are left out.)
 
 ```
-OxPanel installer 0.5.4 (2026-12-12T10:41:39Z); log: none (--check writes nothing)
+OxPanel installer 0.5.5 (2026-12-12T10:41:39Z); log: none (--check writes nothing)
 Checking whether this server is ready for OxPanel (nothing is changed).
 
 System
@@ -296,10 +296,10 @@ Storage
         Add --reboot to reboot at the end, or reboot yourself; until then a disk limit on a customer is refused.
 
 Packages
-        engine package: /root/acc/release/oxpanel-daemon-0.5.4-1.el9.x86_64.rpm
+        engine package: /root/acc/release/oxpanel-daemon-0.5.5-1.el9.x86_64.rpm
         SHA256SUMS.asc: good signature by 52FE DF86 3BDB 94EA C992  7948 44B4 1F5A FBDF 8E26
-        checksum ok: oxpanel-daemon-0.5.4-1.el9.x86_64.rpm
-        signature ok: oxpanel-daemon-0.5.4-1.el9.x86_64.rpm (key 52FE DF86 3BDB 94EA C992  7948 44B4 1F5A FBDF 8E26)
+        checksum ok: oxpanel-daemon-0.5.5-1.el9.x86_64.rpm
+        signature ok: oxpanel-daemon-0.5.5-1.el9.x86_64.rpm (key 52FE DF86 3BDB 94EA C992  7948 44B4 1F5A FBDF 8E26)
   [✓] the OxPanel packages to install are signed by the release key
 
 RESULT: preflight ok
@@ -313,7 +313,7 @@ so the marks are the plain ones; the `[ok]` lines and the package lines are
 left out:
 
 ```
-OxPanel installer 0.5.4 (2026-12-12T10:41:48Z); log: none (--check writes nothing)
+OxPanel installer 0.5.5 (2026-12-12T10:41:48Z); log: none (--check writes nothing)
 Checking whether this server is ready for OxPanel (nothing is changed).
 
 System
@@ -616,7 +616,7 @@ release key `RPM-GPG-KEY-oxpanel`, a `SHA256SUMS` file and its signature
 `SHA256SUMS.asc`. Copy it to the server and run the installer in it:
 
 ```sh
-cd oxpanel-0.5.4-release                 # the directory with install.sh and the RPM
+cd oxpanel-0.5.5-release                 # the directory with install.sh and the RPM
 sha256sum -c SHA256SUMS                  # catches a damaged copy (the installer checks the signatures)
 sudo ./install.sh                        # interactive: asks the few questions it has
 sudo ./install.sh --yes                  # unattended, with the safe defaults
@@ -665,7 +665,7 @@ whether it changed anything. The manual equivalent is in the section named.
 | Stage | What it does | By hand |
 |---|---|---|
 | preflight | root, AlmaLinux 9, x86_64, SELinux mode, 2 GiB free on `/var`; asks each resolver of `/etc/resolv.conf` and warns (and goes on) when one does not answer; stops if Apache `httpd` is enabled/running or something other than Nginx owns port 80 (`--force` overrides); notes an existing Nginx `default_server` and turns the engine's own off; checks the signature and checksum of every OxPanel package of the run (above) | §2 |
-| swap | only on a server with no swap at all: creates the swap file `/swapfile` (2 GB with up to 2 GB of memory, as much as the memory up to 4 GB, 4 GB above; `--swap-size`), private to root (mode 0600), labelled for SELinux, switched on and written into `/etc/fstab`. Existing swap is never touched; no file when it would leave less than 10 GB free (a warning) or where swap files cannot work (a container, btrfs; the run says so). `--no-swap` (answers file `swap=no`) creates none and is remembered. Below: "Swap and rpcbind" | — |
+| swap | only on a server with no swap at all: creates the swap file `/swapfile` (2 GB with up to 2 GB of memory, as much as the memory up to 4 GB, 4 GB above; `--swap-size`), private to root (mode 0600), labelled for SELinux, switched on and written into `/etc/fstab`. Existing swap is never touched; no file when it would leave less than 10 GB free (a warning) or where swap files cannot work (a container, btrfs; the run says so). `--no-swap` (answers file `swap=no`) creates none and is remembered. Below: "A swap file, when the server has no swap" | — |
 | nodejs | enables the `nodejs:22` module stream, installs `nodejs` and `npm` (an older Node.js already installed is left alone unless `--switch-nodejs`) | §3.2 |
 | engine | `dnf install` of the RPM (an upgrade if one is installed; never a downgrade), plus `openssh-server` and `xfsprogs` | §3.1 |
 | selinux | the booleans `httpd_enable_homedirs`, `httpd_read_user_content`, `httpd_unified`; `httpd_can_network_connect` (customers' PHP may connect out) unless `--no-php-network` (answers file `php_network=no`), which leaves it as it is and is remembered in `/var/lib/oxpanel-installer/choices` until `--php-network`; loads the `oxpanel` policy module | §3.2 |
@@ -677,7 +677,7 @@ whether it changed anything. The manual equivalent is in the section named.
 | dns | optional (`--dns` with `--dns-nameservers`, `--dns-contact`, `--dns-ipv4`/`--dns-ipv6`, or the answers-file keys `dns`, `dns_nameservers`, `dns_contact`, `dns_ipv4`, `dns_ipv6`; the values are never guessed): installs `bind`, `bind-utils` and `publicsuffix-list`, writes the `OXPANEL_DNS_*` lines into its block of `daemon.env`, restarts the daemon, which starts `oxpanel-dns.service`, and asks the server a question on 127.0.0.1:53. **A running or enabled `named.service` stops the run before any change** (it may serve real zones and would hold port 53); `--disable-stock-named` stops and disables it. A later run that does not mention DNS keeps it; `--no-dns` takes the lines out (zones and keys stay) | §9.2 |
 | db-browser | optional (`--db-browser`, `--db-browser-hostname`, answers-file keys `db_browser`, `db_browser_hostname`; off with `--yes` unless asked for): installs phpMyAdmin from EPEL (EPEL must be allowed), empties its location in Nginx's default server, writes `OXPANEL_DB_BROWSER` and `OXPANEL_DB_BROWSER_NAME` into its block of `daemon.env` and restarts the daemon, which takes over phpMyAdmin's configuration and starts `oxpanel-db-browser.service`; asks for its certificate at once. A later run that does not mention it keeps it; `--no-db-browser` takes the lines out | §9.6 |
 | firewall | only if `firewalld` is running: opens `http` and `https` (and `dns`, 53/tcp and 53/udp, with DNS hosting) in the default zone, permanent and runtime. A firewall is never stopped or disabled; other firewalls are yours | §2 |
-| rpcbind | stops, disables and masks `rpcbind.service` and `rpcbind.socket` (port 111): only NFS needs them. Left on when the server uses NFS (an NFS mount, an NFS line in `/etc/fstab`, or `nfs-server` enabled) or with `--keep-rpcbind` (answers file `keep_rpcbind=yes`, remembered). Below: "Swap and rpcbind" | — |
+| rpcbind | stops, disables and masks `rpcbind.service` and `rpcbind.socket` (port 111): only NFS needs them. Left on when the server uses NFS (an NFS mount, an NFS line in `/etc/fstab`, or `nfs-server` enabled) or with `--keep-rpcbind` (answers file `keep_rpcbind=yes`, remembered). Below: "rpcbind switched off" | — |
 | fail2ban | optional, see below | §9 |
 | quota | optional, see below | §9.1 |
 | verify | `oxpanel-daemon --check-config`, `oxpanel-ctl host info`, `oxpanel-ctl host reconcile` | §3.4 |
@@ -773,7 +773,7 @@ reports; a second run says `changes=0`.
   ends with `RESULT: ok changes=0 …`. Email and the other parts already on the
   server stay as they are.
 - **Installed from a release folder**: go into that folder (`cd
-  oxpanel-0.5.4-release`) and use `sudo ./install.sh` as written.
+  oxpanel-0.5.5-release`) and use `sudo ./install.sh` as written.
 
 ```sh
 # DNS hosting: BIND as oxpanel-dns, port 53 opened. Needs the two name servers,
@@ -2961,7 +2961,7 @@ workstation; you only need `/dev/kvm` to be readable — and drives it over SSH.
 | `INSTALL=rpm` | | Builds the RPM from your working tree and `dnf install`s it in the VM. Fast path for uncommitted changes and for the packaging. |
 | `INSTALL=installer` | | Builds the release (`make dist`), signs it with a throwaway key made for the run (`scripts/test-sign-dist.sh`, on the workstation: needs `gnupg2` and `rpm-sign`; the phases set `OXPANEL_TEST_RELEASE_KEY_FPR` so that `install.sh` trusts that key, and say so; `upgrade` and `product` do the same), copies its release (built in `dist/acceptance-release`, never `dist/release`, which may hold a release signed with the real key) into the VM, installs firewalld (a host that has a firewall) and runs `install.sh --yes --quota --no-reboot --fail2ban --enable-epel`; asserts the second run changes nothing; phase 15 reboots and runs the installer again. Default phases add 09 (signatures), 16 (fail2ban) and 95 (uninstall). |
 | `INSTALL=upgrade` | | Installs the 0.1.0 RPM (built from `OLD_REF`, default `d38bae2`, by `make rpm-old`) by hand, creates tenants and sites, then upgrades with the release's `install.sh` (phase 12). Default phases `10 12 20 30`. |
-| `INSTALL=repo` | | The signed repository. Builds the release (0.5.4-1), the same version as release 2 (0.5.4-2, what an update brings) and the previous release (`OLD_REF`, default `v0.5.0`), and arranges them into repository states signed with a throwaway key (`scripts/test-sign-repo.sh`: `make sign`, `make repo`, `make sign-repo` with the test override). The VM serves them to itself over HTTPS (`https://repo.oxacc.test:9443`, a local authority it trusts, static files only and no directory listings, like GitHub Pages); nothing leaves the VM. Phase 08: on the fresh host the one-line install is refused, changing nothing, for changed metadata, metadata signed by another key, a package changed after signing, an unsigned package, a package signed by another key and an unreachable repository; the careful install (`gpgv`) is checked. Phase 10: the one-line install, with the panel from a file (`OLD_PANEL_RPM`). Phase 13: `oxpanel-update` (refused while the metadata is changed; a panel needing a newer engine refused; then the engine and the newer panel from `PANEL_RPM`, in that order), a plain `dnf upgrade` leaving OxPanel alone, rollback to 0.5.4-1 and 0.5.0 and back, uninstall. Default phases `08 10 13`. |
+| `INSTALL=repo` | | The signed repository. Builds the release (0.5.5-1), the same version as release 2 (0.5.5-2, what an update brings) and the previous release (`OLD_REF`, default `v0.5.0`), and arranges them into repository states signed with a throwaway key (`scripts/test-sign-repo.sh`: `make sign`, `make repo`, `make sign-repo` with the test override). The VM serves them to itself over HTTPS (`https://repo.oxacc.test:9443`, a local authority it trusts, static files only and no directory listings, like GitHub Pages); nothing leaves the VM. Phase 08: on the fresh host the one-line install is refused, changing nothing, for changed metadata, metadata signed by another key, a package changed after signing, an unsigned package, a package signed by another key and an unreachable repository; the careful install (`gpgv`) is checked. Phase 10: the one-line install, with the panel from a file (`OLD_PANEL_RPM`). Phase 13: `oxpanel-update` (refused while the metadata is changed; a panel needing a newer engine refused; then the engine and the newer panel from `PANEL_RPM`, in that order), a plain `dnf upgrade` leaving OxPanel alone, rollback to 0.5.5-1 and 0.5.0 and back, uninstall. Default phases `08 10 13`. |
 | `INSTALL=repo-upgrade` | | A server of the previous release (`OLD_REF=v0.5.0`) installed from its signed folder (`OLD_FROM=bundle`, the default) or by its own `install.sh --repo-url` from a repository (`OLD_FROM=repo`), switched to the repository by the hosted installer (`--update`) and updated with `oxpanel-update`; sites answer and reconcile is clean throughout. Default phases `10 13 30`. |
 | `INSTALL=repo-panel-later` | | The panel added later: needs `PANEL_RPM=…`. The repository is prepared as for `INSTALL=repo`; the panel is test-signed, and also kept unsigned and signed by another key. Phase 10 installs the engine only with the one-line install (`--fail2ban --enable-epel --mail …`), then adds the database browser with `/usr/share/oxpanel/install.sh --yes --only db-browser …`; phase 27 adds the panel by the route `PANEL_LATER_ROUTE` names (`A`, the default: `oxpanel-update --panel-rpm FILE`; `B`: `/usr/share/oxpanel/install.sh --yes --panel-rpm FILE`; `C`: the hosted installer with `--update --panel-rpm FILE`), and runs the other two afterwards. Default phases `10 27 30`. |
 | `INSTALL=product` | | The whole product: needs `PANEL_RPM=/path/oxpanel-panel-X.rpm` (built in the panel's repository). Builds the release with the panel in it (`make dist PANEL_RPM=…`) and runs `install.sh --yes --fail2ban --enable-epel --mail --mail-hostname mail.oxacc.test --no-mail-antivirus` on a host with firewalld (email on from the start), keeping the first administrator's one-time password it prints; asserts a second run changes nothing and creates no second administrator. The test host never reaches out: a unit drop-in sets `OXPANEL_MAIL_PORT25_CHECK=off` and points `OXPANEL_ACME_DIRECTORY_URL` at nothing before the engine first starts, and while phase 25 drives email a firewall rule refuses connections to port 25 of any other host. Default phases `10 25 20 30 60 95`. With `KEEP=1` the panel is also reachable from the workstation at `https://127.0.0.1:8443/` and the VM's port 443 at `127.0.0.1:8444` (a browser, or the panel's Playwright suites with `make ui-e2e-host`). |
@@ -3360,6 +3360,31 @@ reads `port 80 is held by httpd (httpd.service): the installer stops`. It also
 brings serde 1.0.230 (the version before was withdrawn by its authors). The
 acceptance rig proves both on an enforcing VM (phases 19 and 35) and the update
 from 0.5.3 (`INSTALL=upgrade OLD_REF=v0.5.3`, `INSTALL=repo-upgrade OLD_REF=v0.5.3`).
+
+**0.5.4 to 0.5.5** repairs the file manager on AlmaLinux 9.9 and closes a way
+to forge mail between customers. *AlmaLinux 9.9:* its systemd (252-79) makes the
+sandbox setting `RestrictSUIDSGID` refuse the system call the engine uses to keep
+every file operation inside a customer's home, so the file manager, copying and
+moving, archives, error pages and one-click apps failed ("Function not
+implemented" in the engine's journal). 0.5.5 no longer uses that setting on the
+engine and its file workers (§10 has the details, and the interim drop-in: if you
+added `/etc/systemd/system/oxpanel-daemon.service.d/50-restrictsuidsgid.conf`,
+remove it after the update and run `sudo systemctl daemon-reload && sudo systemctl
+restart oxpanel-daemon`). *Mail:* a customer's code could hand mail with a forged
+sender to another customer's mailbox through the server's own port 25; such mail is
+now checked like mail from outside (§9.3, "Which doors are trusted"); mail sent
+through sites, mailboxes, webmail and autoresponders is unchanged. A customer's
+application that delivers to `localhost` port 25 without a login still works, but
+its mail is now judged like mail from outside: give it a mailbox login on 587.
+*The server:* the update (like every installer run) creates a swap file when the
+server has none and switches rpcbind off unless the server uses NFS (§3.0, "A swap
+file, when the server has no swap" and "rpcbind switched off"; `--no-swap` and `--keep-rpcbind` keep things as
+they are, and are remembered). The engine no longer logs a warning twice a minute
+because the distribution's `named.service` is (rightly) not running. Update as
+usual (`sudo oxpanel-update`, or `sudo ./install.sh --yes` in the 0.5.5 folder).
+The acceptance rig now runs AlmaLinux 9.9 (VM image, build and integration
+image) and proves the update from 0.5.4 (`INSTALL=upgrade OLD_REF=v0.5.4`,
+`INSTALL=repo-upgrade OLD_REF=v0.5.4`).
 
 **Uninstall the engine, keep the tenants:** `sudo ./install.sh --uninstall` (on a server
 from the repository: `sudo /usr/share/oxpanel/install.sh --uninstall`; asks first;

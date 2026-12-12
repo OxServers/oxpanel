@@ -1,7 +1,7 @@
 Name:           oxpanel-daemon
-Version:        0.5.4
+Version:        0.5.5
 # A test build may set another release number (the acceptance rig builds
-# 0.5.4-2 to have something to update to): rpmbuild --define "oxpanel_release 2".
+# 0.5.5-2 to have something to update to): rpmbuild --define "oxpanel_release 2".
 Release:        %{?oxpanel_release}%{!?oxpanel_release:1}%{?dist}
 Summary:        OxPanel engine: tenants, Nginx sites, apps and databases over a local gRPC API
 License:        Apache-2.0
@@ -195,6 +195,24 @@ if [ "$1" -eq 0 ] && /usr/sbin/selinuxenabled 2>/dev/null; then /usr/sbin/semodu
 %{_datadir}/oxpanel/fail2ban/filter.d/oxpanel-webmail.conf
 
 %changelog
+* Sat Dec 12 2026 OxPanel contributors - 0.5.5-1
+- AlmaLinux 9.9: the file manager, file jobs, archives, error pages and
+  one-click apps failed with "Function not implemented": systemd 252-79
+  makes RestrictSUIDSGID=yes refuse openat2(), which confines every file
+  operation in a customer's home. The directive is gone from the
+  engine's unit, the file jobs' units and the app installer's worker;
+  the engine still never sets a set-uid or set-gid bit (modes masked).
+- "systemctl is-active" answering "not active" (the stock named.service)
+  is no longer logged as a failed command.
+- Mail on port 25 from the server itself (the loopback, IPv4 or IPv6, or
+  its own addresses) is checked as mail from outside (SPF, DMARC,
+  blocklists): a customer's code could hand another customer's mailbox a
+  forged sender past those checks. The proper doors are unchanged.
+- The installer creates a swap file on a server with no swap (2 GB up to
+  2 GB of memory, the memory up to 4 GB, 4 GB above; never below 10 GB
+  free; --swap-size, --no-swap), and stops, disables and masks rpcbind
+  unless the server uses NFS (--keep-rpcbind). Both run on updates too;
+  install.sh --check reports them.
 * Sat Dec 12 2026 OxPanel contributors - 0.5.4-1
 - The engine's DNS checks (mail deliverability and the mail host's
   reverse DNS, the DNS delegation check) ask every nameserver of

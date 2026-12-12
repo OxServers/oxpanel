@@ -48,7 +48,7 @@ repo_serve bad-meta-otherkey; refused metadata-other-key "not signed by the OxPa
 
 echo "-- a package changed after it was signed (the metadata left as it was)"
 rm -rf "$STATES/changed-rpm"; cp -a "$STATES/v2" "$STATES/changed-rpm"
-f="$(ls "$STATES"/changed-rpm/stable/el9/x86_64/oxpanel-daemon-0.5.4-1*.rpm)"; sz=$(stat -c %s "$f")
+f="$(ls "$STATES"/changed-rpm/stable/el9/x86_64/oxpanel-daemon-0.5.5-1*.rpm)"; sz=$(stat -c %s "$f")
 printf 'X' | dd of="$f" bs=1 seek=$((sz - 4096)) conv=notrunc 2>/dev/null
 repo_serve changed-rpm; refused changed-package "FAILED the signature check"
 
@@ -69,7 +69,7 @@ echo "-- --check against the good repository: it fetches and checks, and changes
 one_liner --check > check.log 2>&1; rc=$?
 tail -6 check.log | sed 's/^/    /'
 check "--check passes (exit $rc)" bash -c "test $rc = 0 && grep -q '^RESULT: preflight ok' check.log"
-check "it checked the newest stable package's signature" grep -q 'signature ok: oxpanel-daemon-0.5.4-1.* from the repository' check.log
+check "it checked the newest stable package's signature" grep -q 'signature ok: oxpanel-daemon-0.5.5-1.* from the repository' check.log
 check "the test key is announced" grep -q 'TEST MODE' check.log
 check "--check changed nothing" bash -c 'diff state.before <(host_state)'
 rm -rf "$STATES/tampered" "$STATES/changed-rpm"

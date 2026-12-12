@@ -14,17 +14,17 @@
 #   another key    signs what must be refused.
 #
 # Input (made by scripts/acceptance.sh):
-#   dist/acceptance-release/       the release under test (0.5.4-1), unsigned
-#   dist/acceptance-next/*.rpm     the same version as release 2 (0.5.4-2): "a new version arrives"
+#   dist/acceptance-release/       the release under test (0.5.5-1), unsigned
+#   dist/acceptance-next/*.rpm     the same version as release 2 (0.5.5-2): "a new version arrives"
 #   dist/old-rpms/                 the previous release's RPM and install.sh (OLD_REF, default v0.5.0)
 #   dist/acceptance-panels/        optional: old.rpm and/or new.rpm, panel packages (copied, then signed here)
 # Output: dist/acceptance-repo/
 #   states/v1        stable: the old release only (its own install.sh)
-#   states/v2        stable: old + 0.5.4-1; testing: 0.5.4-2
-#   states/v3        v2 with 0.5.4-2 added to stable too
+#   states/v2        stable: old + 0.5.5-1; testing: 0.5.5-2
+#   states/v3        v2 with 0.5.5-2 added to stable too
 #   states/bad-meta-otherkey   v2, its repomd.xml signed by the other key
-#   states/bad-unsigned        v2 with 0.5.4-1 replaced by its unsigned build, re-indexed, metadata signed by the test key
-#   states/bad-otherkey-rpm    v2 with 0.5.4-1 signed by the other key instead, re-indexed, metadata signed by the test key
+#   states/bad-unsigned        v2 with 0.5.5-1 replaced by its unsigned build, re-indexed, metadata signed by the test key
+#   states/bad-otherkey-rpm    v2 with 0.5.5-1 signed by the other key instead, re-indexed, metadata signed by the test key
 #   old-release/     the old release as a signed bundle (INSTALL=repo-upgrade installs it first)
 #   panels/          the panel packages signed (old/, new/), the new one unsigned
 #                    (unsigned/) and signed by the other key (otherkey/), and a test
