@@ -168,6 +168,7 @@ run_phase() { # <NN> → script name
     16) run_remote 16-fail2ban "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/16-fail2ban.sh" || rc=$?;;
     18) run_remote 18-mail "$INSTALL_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/18-mail.sh" || rc=$?;;
     19) run_remote 19-resolvers "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/19-resolvers.sh" || rc=$?;;
+    21) run_remote 21-mail-doors "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/21-mail-doors.sh" || rc=$?;;
     35) run_remote 35-php-network "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/35-php-network.sh" || rc=$?;;
     36) run_remote 36-swap "$PHASE_TIMEOUT" "cd /root/acc && $(phase_env) bash phases/36-swap.sh" || rc=$?;;
     # Tier 1 (engine 0.4.0): the database browser.

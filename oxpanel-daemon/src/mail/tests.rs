@@ -2238,3 +2238,55 @@ async fn when_no_resolver_answers_the_checks_say_so_instead_of_blaming_the_names
     assert_eq!(rev.status, CheckStatus::Unknown, "{rev:?}");
     assert!(rev.detail.contains("192.0.2.53:53"), "{rev:?}");
 }
+
+/// Port 25 alone keeps the host name as its name to the filter (OxPanel's
+/// own doors are ORIGINATING), and the filter's rule checks a client of
+/// port 25 which is this server itself as mail from outside.
+#[tokio::test]
+async fn port_25_from_this_server_is_checked_as_mail_from_outside() {
+    let h = harness().await;
+    h.domain().await;
+    let master = h.read(h.cfg().postfix_dir.join("master.cf"));
+    let service = |name: &str| -> String {
+        let start = master
+            .lines()
+            .position(|l| l.starts_with(&format!("{name} ")))
+            .unwrap();
+        master
+            .lines()
+            .skip(start + 1)
+            .take_while(|l| l.starts_with("  -o "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(
+        service("smtp").contains("-o milter_macro_daemon_name=$myhostname"),
+        "{master}"
+    );
+    for door in ["587", "465"] {
+        assert!(
+            service(door).contains("-o milter_macro_daemon_name=ORIGINATING"),
+            "{door}: {master}"
+        );
+    }
+    // oxinject (and non-SMTP mail) take main.cf's.
+    assert!(!service("oxinject").contains("milter_macro_daemon_name"));
+    let main = h.read(h.cfg().postfix_dir.join("main.cf"));
+    assert!(
+        main.lines()
+            .any(|l| l == "milter_macro_daemon_name = ORIGINATING"),
+        "{main}"
+    );
+    let lua = h.read(h.cfg().rspamd_dir.join("rspamd.local.lua"));
+    for needle in [
+        "name = 'OXPANEL_SMTP_FROM_SELF'",
+        "if not mta or tostring(mta) == 'ORIGINATING' or task:get_user() then",
+        "if ip:is_local() or own[ip:to_string()] then",
+        "task:set_from_ip('0.0.0.0')",
+        "io.open('/proc/net/fib_trie', 'r')",
+        "io.open('/proc/net/if_inet6', 'r')",
+        "name = 'OXPANEL_FROM_NOT_LOGIN'",
+    ] {
+        assert!(lua.contains(needle), "{needle} missing:\n{lua}");
+    }
+}

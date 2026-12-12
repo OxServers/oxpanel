@@ -2688,6 +2688,14 @@ if [ -x /usr/sbin/postfix ] && [ -x /usr/sbin/dovecot ] && [ -x /usr/bin/rspamd 
   check "a mailbox cannot send as another mailbox of the same customer" bash -c "python3 $MC submit 587 info@my1.oxtest '$PY' sales@my1.oxtest info@mx1.oxtest | grep -q 'not owned by user'"
   check "submission without a login relays nothing" bash -c "python3 -c 'import smtplib,ssl; c=ssl.create_default_context(); c.check_hostname=False; c.verify_mode=ssl.CERT_NONE; s=smtplib.SMTP(\"127.0.0.1\",587); s.starttls(context=c); s.sendmail(\"a@mx1.oxtest\",[\"b@remote.example\"],\"x\")' 2>&1 | grep -q '5[0-9][0-9]'"
 
+  echo "-- port 25 from this server itself: checked as mail from outside"
+  check "the filter knows the doors apart: port 25 by the host name, the others ORIGINATING" bash -c 'postconf -P smtp/inet/milter_macro_daemon_name | grep -q "= \$myhostname\$" && test "\$(postconf -h milter_macro_daemon_name)" = ORIGINATING && test "\$(postconf -P | grep -c "milter_macro_daemon_name = ORIGINATING\$")" = 2'
+  self25() { journalctl -u rspamd --no-pager -o cat | grep -c 'OXPANEL_SMTP_FROM_SELF(0.00){127.0.0.1;}' || true; }
+  n0="$(self25)"
+  check "a message on port 25 from the loopback is accepted" mc deliver 25 someone@remote.example info@mx1.oxtest --subject self-25
+  check "the filter checked it as mail from outside (OXPANEL_SMTP_FROM_SELF)" eventually 20 bash -c "test \"\$(journalctl -u rspamd --no-pager -o cat | grep -c 'OXPANEL_SMTP_FROM_SELF(0.00){127.0.0.1;}')\" -gt $n0"
+  check "logged-in mail (587, 465) is never taken for it" bash -c "! journalctl -u rspamd --no-pager -o cat | grep 'rspamd_task_write_log' | grep 'user: ' | grep -q OXPANEL_SMTP_FROM_SELF"
+
   echo "-- site mail (PHP mail(), sendmail) as the account"
   if [ -x /usr/bin/php ]; then
     phpmail() { local u="$1" from="$2" to="$3" subj="$4"; as_user "$u" php -r "exit(mail('$to', '$subj', 'site body', 'From: $from') ? 0 : 1);"; }

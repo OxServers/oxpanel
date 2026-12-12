@@ -2,8 +2,8 @@
 """A mail client for the integration and acceptance tests (standard library
 only, plus the openssl command for DKIM).
 
-    mail-client.py deliver PORT FROM TO [--from-header A] [--subject S] [--size N] [--host H] [--eicar]
-    mail-client.py submit PORT USER PASS FROM TO [--from-header A] [--subject S]
+    mail-client.py deliver PORT FROM TO [--from-header A] [--subject S] [--size N] [--host H] [--eicar] [--message-id ID]
+    mail-client.py submit PORT USER PASS FROM TO [--from-header A] [--subject S] [--message-id ID]
     mail-client.py imap-count USER PASS          (prints the number of messages)
     mail-client.py imap-find USER PASS SUBJECT [--out FILE]
     mail-client.py imap-clear USER PASS
@@ -12,7 +12,8 @@ only, plus the openssl command for DKIM).
     mail-client.py dkim-verify FILE PUBKEY_B64   (0 if the DKIM-Signature verifies)
     mail-client.py authority PORT ZONE LOGFILE  (a tiny authoritative DNS server on
                                                  127.0.0.1:PORT for ZONE: A 192.0.2.53 and
-                                                 TXT "v=spf1 -all" for every name in it;
+                                                 TXT "v=spf1 -all" for every name in it,
+                                                 "v=DMARC1; p=reject" for _dmarc names;
                                                  logs "name type" per question; runs until killed)
 
 Exit status: 0 accepted / found / verified, 2 refused by the server,
@@ -47,7 +48,7 @@ def opt(args, name, default=None):
     return default
 
 
-def message(frm, to, subject, size):
+def message(frm, to, subject, size, mid=None):
     body = "hello from the OxPanel tests\r\n"
     if size:
         line = "x" * 76 + "\r\n"
@@ -55,7 +56,7 @@ def message(frm, to, subject, size):
     return (
         f"From: {frm}\r\nTo: {to}\r\nSubject: {subject}\r\n"
         f"Date: {time.strftime('%a, %d %b %Y %H:%M:%S +0000', time.gmtime())}\r\n"
-        f"Message-ID: <{time.time_ns()}@oxpanel.test>\r\n\r\n{body}"
+        f"Message-ID: <{mid or str(time.time_ns()) + '@oxpanel.test'}>\r\n\r\n{body}"
     )
 
 
@@ -82,6 +83,7 @@ def deliver(args):
     subject = opt(args, "--subject", f"test {time.time_ns()}")
     size = opt(args, "--size")
     host = opt(args, "--host", "127.0.0.1")
+    mid = opt(args, "--message-id")
     eicar = "--eicar" in args
     if eicar:
         args.remove("--eicar")
@@ -89,7 +91,7 @@ def deliver(args):
     s = smtplib.SMTP(host, int(port), timeout=60)
     s.ehlo("tester.oxpanel.test")
     try:
-        msg = eicar_message(hdr or frm, to, subject) if eicar else message(hdr or frm, to, subject, size)
+        msg = eicar_message(hdr or frm, to, subject) if eicar else message(hdr or frm, to, subject, size, mid)
         s.sendmail(frm, [to], msg)
     except smtplib.SMTPException as e:
         print(f"refused: {e}")
@@ -106,6 +108,7 @@ def deliver(args):
 def submit(args):
     hdr = opt(args, "--from-header")
     subject = opt(args, "--subject", f"test {time.time_ns()}")
+    mid = opt(args, "--message-id")
     port, user, pw, frm, to = args
     if int(port) == 465:
         s = smtplib.SMTP_SSL(HOST, 465, context=CTX, timeout=60)
@@ -121,7 +124,7 @@ def submit(args):
             print(f"login failed: {e}")
             return 3
         try:
-            s.sendmail(frm, [to], message(hdr or frm, to, subject, None))
+            s.sendmail(frm, [to], message(hdr or frm, to, subject, None, mid))
         except smtplib.SMTPException as e:
             print(f"refused: {e}")
             return 2
@@ -330,7 +333,7 @@ def authority(args):
             answers = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 60, 4) + bytes([192, 0, 2, 53])
             count = 1
         elif inside and qtype == 16:
-            txt = b"v=spf1 -all"
+            txt = b"v=DMARC1; p=reject" if name.startswith("_dmarc.") else b"v=spf1 -all"
             answers = b"\xc0\x0c" + struct.pack(">HHIH", 16, 1, 60, len(txt) + 1) + bytes([len(txt)]) + txt
             count = 1
         rcode = 0 if inside else 5  # REFUSED outside the zone

@@ -196,6 +196,9 @@ non_smtpd_milters = $smtpd_milters
 milter_protocol = 6
 milter_default_action = accept
 milter_mail_macros = i {{mail_addr}} {{client_addr}} {{client_name}} {{auth_authen}}
+# The filter's name for each door (MTA-Name): ORIGINATING here (sites, root's
+# sendmail) and for logins; port 25 keeps the host name (both in master.cf).
+milter_macro_daemon_name = ORIGINATING
 
 # TLS: offered on port 25, required for clients (master.cf).
 smtpd_tls_cert_file = {cert}
@@ -219,6 +222,10 @@ smtp_tls_session_cache_database = btree:${{data_directory}}/smtp_scache
     ))
 }
 
+/// The doors of `master.cf`: port 25 (mail from other servers, named by the
+/// host name to the filter, see [`RSPAMD_LUA`]), submission on 587 and 465
+/// (logged-in mailboxes, `ORIGINATING`), and `oxinject` (sites' mail from
+/// OxPanel's policy service only, `ORIGINATING` from `main.cf`).
 pub fn postfix_master(cfg: &MailConfig) -> Result<String> {
     let maps = format!("{}/oxpanel", safe_path_str(&cfg.postfix_dir)?);
     let policy_path = policy_socket(cfg);
@@ -241,6 +248,7 @@ pub fn postfix_master(cfg: &MailConfig) -> Result<String> {
         "{HEADER}# service type  private unpriv  chroot  wakeup  maxproc command + args
 smtp      inet  n       -       n       -       -       smtpd
   -o smtpd_sasl_auth_enable=no
+  -o milter_macro_daemon_name=$myhostname
 # Ports by number: AlmaLinux's /etc/services has no name for 465.
 587       inet  n       -       n       -       -       smtpd
   -o syslog_name=postfix/submission
@@ -721,8 +729,22 @@ selector_map = \"{state}/dkim/selectors.map\";
     Ok(files)
 }
 
-/// A logged-in mailbox may only put its own address in From: (Postfix
-/// checks the envelope; this checks the header the reader sees).
+/// Two rules. A logged-in mailbox may only put its own address in From:
+/// (Postfix checks the envelope; this checks the header the reader sees).
+/// And mail on port 25 from this server itself is checked as mail from
+/// outside: a customer's program connecting to the loopback (or to one of
+/// the server's own addresses) is no other mail server, but Rspamd counts
+/// every loopback client as local, whatever `local_addrs` says
+/// (`rspamd_inet_address_is_local`), and skips SPF, DMARC and the
+/// blocklists for local clients. Postfix gives the milter's `{daemon_name}`
+/// (Rspamd's `MTA-Name`) as `ORIGINATING` for OxPanel's own doors (sites
+/// through OxPanel's sendmail and `oxinject`, logged-in mailboxes on 587 and
+/// 465, root's sendmail) and as the host name for port 25 alone (the
+/// authserv-id of Authentication-Results, as before). For a client of port
+/// 25 that Rspamd takes as local, or that is one of the server's addresses,
+/// the checks are made for `0.0.0.0`, which no domain authorises. The doors
+/// keep exactly the trust they had: all of them log in, or do not reach the
+/// filter over TCP.
 const RSPAMD_LUA: &str = r"-- Managed by oxpanel-daemon. Manual edits will be overwritten.
 rspamd_config:register_symbol({
   name = 'OXPANEL_FROM_NOT_LOGIN',
@@ -737,6 +759,63 @@ rspamd_config:register_symbol({
     local ok = from and #from == 1 and from[1].addr and string.lower(from[1].addr) == string.lower(user)
     if not ok then
       task:set_pre_result('reject', 'From: must be your own address (' .. user .. ')', 'oxpanel')
+    end
+  end,
+})
+
+-- Port 25 is for mail from other servers. A client there that is this server
+-- itself (the loopback, or one of its own addresses) or its local network is
+-- a program on the server speaking SMTP without logging in, never another
+-- mail server: Rspamd would take it as local and skip the sender checks (SPF,
+-- DMARC, blocklists), and it always counts the loopback as local, whatever
+-- local_addrs says. For such a client the checks are made against 0.0.0.0,
+-- an address no domain authorises, as for an unknown host outside.
+-- OxPanel's own doors (a site's mail through OxPanel's sendmail, logged-in
+-- mailboxes on 587 and 465, webmail, root's sendmail) are ORIGINATING
+-- (Postfix's milter_macro_daemon_name) and are left as they are.
+local rspamd_ip = require 'rspamd_ip'
+local own = {}
+local function add_own(s)
+  local ip = rspamd_ip.from_string(s)
+  if ip and ip:is_valid() then own[ip:to_string()] = true end
+end
+do -- this server's addresses when the filter starts (IPv4, then IPv6)
+  local f = io.open('/proc/net/fib_trie', 'r')
+  if f then
+    local last
+    for line in f:lines() do
+      local a = line:match('|%-%- (%d+%.%d+%.%d+%.%d+)')
+      if a then last = a elseif last and line:find('/32 host LOCAL', 1, true) then add_own(last) end
+    end
+    f:close()
+  end
+  f = io.open('/proc/net/if_inet6', 'r')
+  if f then
+    for line in f:lines() do
+      local h = line:match('^(%x+)')
+      if h and #h == 32 then add_own((h:gsub('(%x%x%x%x)', '%1:'):sub(1, -2))) end
+    end
+    f:close()
+  end
+end
+rspamd_config:register_symbol({
+  name = 'OXPANEL_SMTP_FROM_SELF',
+  type = 'prefilter',
+  priority = 20,
+  score = 0.0,
+  description = 'Unauthenticated SMTP on port 25 from this server or its local network: checked as from outside',
+  callback = function(task)
+    local mta = task:get_request_header('MTA-Name')
+    if not mta or tostring(mta) == 'ORIGINATING' or task:get_user() then
+      return
+    end
+    local ip = task:get_from_ip()
+    if not ip or not ip:is_valid() then
+      return
+    end
+    if ip:is_local() or own[ip:to_string()] then
+      task:insert_result('OXPANEL_SMTP_FROM_SELF', 0.0, ip:to_string())
+      task:set_from_ip('0.0.0.0')
     end
   end,
 })

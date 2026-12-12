@@ -227,6 +227,29 @@ What stops each attempt (tests: `run-inside.sh` "email", acceptance phase
   domains (the policy service takes the account from the kernel's peer
   credentials). Mail from the Internet claiming a hosted domain is never
   signed (signing needs a login).
+- **Forged mail from this server's own port 25 (engine 0.5.5).** A
+  customer's code (PHP, Node.js, Python) can open a connection to port 25
+  of the server itself, on the loopback (127.0.0.1, ::1) or on one of the
+  server's own addresses, and hand over mail for a hosted mailbox with any
+  sender. Nothing goes out (port 25 relays nothing), but before 0.5.5 such
+  mail reached another customer's mailbox without the sender checks: the
+  filter (Rspamd) counts every loopback client as local, whatever
+  `local_addrs` says (`rspamd_inet_address_is_local`), and skips SPF,
+  DMARC and the block lists for local clients. Postfix now gives the filter
+  the name of the door each message came through (`milter_macro_daemon_name`:
+  `ORIGINATING` for OxPanel's own doors, the host name for port 25), and a
+  filter rule (`OXPANEL_SMTP_FROM_SELF`) checks a port-25 client that is
+  local to the filter or one of the server's addresses (read when the filter
+  starts) as an unknown host outside: the checks are made for `0.0.0.0`,
+  which no domain authorises. A forged sender then fails SPF, its domain's
+  DMARC policy applies, and the message is marked as spam like the same
+  forgery from the Internet. The doors keep their trust unchanged, because
+  none of them is port 25: sites' mail (OxPanel's sendmail and the
+  `oxinject` socket, logged in as the account), mailboxes on 587/465 and
+  webmail (logged in), autoresponders (OxPanel's sendmail). Acceptance phase
+  21 reproduces the forgery from a customer's PHP page and program (IPv4
+  and IPv6 loopback, the server's own and a public own address) and prints
+  each door's verdict.
 - **Reading another customer's mail.** Mail is owned by the account's uid in
   its own home (`0700`), delivered and read only with that identity (Dovecot
   refuses uids outside the engine's tenant range); the password file is
@@ -524,6 +547,16 @@ Stated plainly, in order of how much they matter.
     Rspamd's (without Redis: no Bayes, greylisting or its own rate limits);
     ClamAV is off by default. Rspamd asks public DNS block lists from the
     host's resolver; large public resolvers are refused by some lists.
+    A forged sender that passes SPF is not stopped by the filter: mail on
+    port 25 from this server's own code is checked as from outside (§3.5),
+    so a domain without SPF and DMARC can still be claimed, as from the
+    Internet. Mail that does not come over SMTP (root's sendmail: cron, the
+    postmaster alias) does not reach the filter at all: SELinux does not let
+    Postfix's `cleanup` connect to the filter's socket (`postfix_cleanup_t`
+    writing a `postfix_spool_t` socket: an AVC denial in the audit log for
+    each such message), and
+    `milter_default_action = accept` lets it through unfiltered and unsigned.
+    Only root can send such mail; found while proving 0.5.5, not changed.
 18. **Email: one certificate name.** Every client protocol presents the mail
     host name's certificate (no SNI per mail domain); until it is issued, a
     self-signed one.
@@ -590,4 +623,5 @@ repeats them with the gate results.
 | low | Email: autoresponders could not send (Dovecot's delivery runs with the account's identity, which may not use Postfix's sendmail). They now go through OxPanel's sendmail with the null sender, checked and counted as the account's. | lab run of `run-inside.sh` | yes |
 | low | Email: the queue RPCs failed: Postfix's tools refuse to start without network interfaces, and the daemon has none. They now run in a transient unit. | lab run of `run-inside.sh` | yes: `mail::tests::the_queue_is_read_attributed_and_managed` |
 | low | Email: a webmail certificate removed by hand stayed in OxPanel's Nginx file, which then failed `nginx -t` for every site (a cascading deletion stopped). Email is now removed before the sites in a cascade, and a domain's webmail certificate goes with it. | lab run of `run-inside.sh` | yes |
+| high | Email: a customer's code could connect to the server's own port 25 (loopback, IPv4 or IPv6, or the server's own address) and deliver mail with a forged sender (another customer's domain, a bank's) to another customer's mailbox without SPF, DMARC or block-list checks: the filter counts loopback clients as local whatever its configuration says. Port 25 clients that are this server itself are now checked as unknown hosts outside (engine 0.5.5). | the 0.5.4 work (reproduced on the enforcing VM from a customer's PHP page) | yes: acceptance phase 21; `mail::tests::port_25_from_this_server_is_checked_as_mail_from_outside`; `run-inside.sh` "port 25 from this server itself" |
 | low | `GetHostInfo`, which a dashboard polls, parsed every tenant and virtual-host record to produce two counts: 277 ms at 10,000 tenants. Now counts directory entries (a damaged record still counts). | `oxpanel-bench` | yes |

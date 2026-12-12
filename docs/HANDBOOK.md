@@ -2270,6 +2270,38 @@ server whose port 25 `oxpanel-ctl mail host` tries every few hours, to warn
 when the provider blocks outbound mail; `gmail-smtp-in.l.google.com` by
 default, `off` to never try).
 
+**Which doors are trusted (engine 0.5.5).** Mail reaches Postfix through a
+few doors, and the spam filter (Rspamd) is told which one each message used:
+
+- *A site's mail* (PHP's `mail()`, and anything that calls `sendmail`) goes
+  through OxPanel's sendmail, which checks that the account may use the
+  sender address, counts it against the account's limits and hands it over
+  logged in as the account. *Autoresponders* go the same way. *Mailboxes*
+  (mail programs on 587 or 465, and webmail) log in with their password.
+  These doors are named `ORIGINATING` to the filter: their mail is signed
+  with the domain's DKIM key and is not put through the sender checks
+  (SPF, DMARC), which are for mail from other servers.
+- *Port 25* is for mail from other servers. Every message there is checked
+  as mail from outside: SPF, DMARC, block lists. That includes a program on
+  this server itself that connects to port 25 (a customer's PHP or Node.js
+  code talking SMTP to `127.0.0.1`, `::1` or the server's own address, with
+  no login). Before 0.5.5 the filter trusted such mail as "local" and a
+  customer could put a message with any sender, for example another
+  customer's address, into another customer's mailbox. Now it is checked
+  for the address `0.0.0.0` (it belongs to nobody, so no domain's SPF
+  allows it): a forged sender fails SPF and DMARC and the message is marked
+  as spam, exactly as the same forgery from the Internet would be. Nothing
+  ever went out this way: port 25 accepts mail only for this server's own
+  domains. In the filter's log such messages carry the symbol
+  `OXPANEL_SMTP_FROM_SELF` with the real address.
+
+If a customer's application delivers mail to its own mailboxes by talking
+SMTP to `localhost` port 25 without a login, it keeps working, but its mail
+is now judged like mail from outside: give it the mailbox's login on port
+587 instead (or use PHP's `mail()`). Mail that root sends with `sendmail`
+(cron, the `postmaster` alias) does not reach the filter at all
+(docs/SECURITY.md, "What the filter decides").
+
 **Email limits.** Every account has four: mailboxes, the largest mailbox,
 and recipients per clock hour for the whole account (its mailboxes, sites
 and autoresponders together) and for one mailbox. Each comes from the
@@ -2914,6 +2946,7 @@ Phases: **05** (`ROOTFS=ext4`) the root file system becomes ext4, then a reboot 
 **27** (`INSTALL=repo-panel-later`) the panel added to an engine-only server from the repository: an unsigned panel and one signed by another key are refused with nothing changed; the chosen route installs the panel, creates `panelapi`, serves it on 8443 (opened in firewalld), prints the first administrator's one-time password (never logged); the administrator signs in over HTTPS and the panel sees email, the database browser and login banning installed before it; every route run again changes nothing; reconcile clean, no request to a real certificate authority, zero AVC denials ·
 **25** (product mode) the panel as a deployed service (unit, `panelapi`, SELinux domain, socket and file modes, Nginx order, firewall, reconcile clean), its transport (HTTPS, HTTP/2, TLS versions, body limits, the proxy secret on the socket), then **the whole product driven through the panel's HTTPS API as a browser does** (`phases/product/drive.py`: cookie, CSRF token, Origin, forced password change, two-factor enrolment; plan, reseller, customer and hosting account; static, PHP and Node.js sites fetched through Nginx; content uploaded over SFTP; certificate upload; the file manager (chunked upload, listing, editor, downloads compared byte for byte and their headers); PHP settings seen by a PHP page; a scheduled task run now; DNS hosting switched on with the installer and a record resolved with `dig`; email (`phases/product/mail.py`: a mail domain whose records appear in the hosted zone, mailboxes with a generated and a chosen password, delivery on port 25 read over IMAPS and POP3S with them, submission on 587 and 465, sending as another mailbox refused, the DKIM signature verified against the key the panel shows, forwarder, catch-all, autoresponder, a plan's mailbox, size and hourly sending limits enforced, an external provider and back, DKIM rotation in one step and in two steps, the deliverability check, the queue as administrator, webmail opened and signed in to with the panel-made password, a suspended account's mail frozen and deferred, another customer refused, mailbox deletion, mail in the backup restored, the account deletion refused with `account_has_mail` and then done in one step leaving nothing behind, and the domain taken up by another account); database used from PHP; backup and restore; suspend and resume; the database trash emptied, then the one-step deletion of the account), and what a tenant's code can reach of the panel (socket, database, secret, key; forged forwarding headers) ·
 **19** (rpm and installer modes, after 18) the server's resolvers: a dead first `nameserver` (a black hole on the loopback) ahead of a test resolver that answers the rig's names; `install.sh --check` names it (`[!]`), and a list where none answers (`[✗]`); the installer warns and goes on; the mail check, the mail host's reverse DNS and an Automatic HTTPS name check (the authority switched off) still work, the dead one asked once per check; with none answering the checks say so instead of blaming the name; `/etc/resolv.conf` restored. Nothing leaves the VM ·
+**21** (rpm, installer and upgrade modes, after 18) forged mail between customers and the mail server's doors: against a test authority on the loopback (SPF `-all`, DMARC `p=reject`), a customer's PHP page and a program of the account speak SMTP to the server's own port 25 (127.0.0.1, `::1`, the server's own address, and a public address it has) with a forged sender: each is accepted for the hosted mailbox, checked by the filter as mail from outside (`OXPANEL_SMTP_FROM_SELF`; SPF fails, DMARC's reject policy applies, the reader sees `spf=fail`, `dmarc=fail` and the spam mark, the authserv-id is still the mail host name); then every proper door with the filter's verdict printed: PHP `mail()`, submission on 587 and 465, a real webmail send through Roundcube, an autoresponder (each signed, its DKIM signature verified, no sender checks, no spam action, never taken for mail from the server), and a forwarder fed from outside (198.51.100.2, a network namespace) ·
 **20** the 1219-check integration suite on the real host (`tests-integration/run-inside.sh`: everything above plus HTTPS and ACME against a local test CA, SFTP, quotas, databases and backups) ·
 **24** one-click apps: the fixture "WordPress" release installed for real from a `file://` source (SHA-1, unpacking and php-cli as the account, database), served by Nginx and PHP-FPM, its login checked; list, reset, automatic updates, refusals, removal into the trash, the account's quota exhausted during the unpacking; one real download from wordpress.org, SKIPPED visibly when the VM cannot reach it ·
 **26** a Laravel-shaped site (site fixes, §9.8): the document root is `public/`, the application one level up; PHP-FPM reads it and writes `storage/` and `bootstrap/cache/`, every request goes through `public/index.php`, `php artisan` runs as the account from a task on the minute, files written by either side stay usable by the other, zero AVC denials ·

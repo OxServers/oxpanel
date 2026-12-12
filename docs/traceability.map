@@ -843,6 +843,13 @@
   sh tests-integration/run-inside.sh a mailbox cannot send as another address (envelope)
   sh tests-integration/run-inside.sh a mailbox cannot send as another address (From:)
   sh tests-acceptance/phases/attack/mail.sh mail from the internet claiming the victim's domain is not signed with its key
+[Email] Port 25 from this server
+  unit mail/tests port_25_from_this_server_is_checked_as_mail_from_outside
+  sh tests-integration/run-inside.sh the filter checked it as mail from outside (OXPANEL_SMTP_FROM_SELF)
+  sh tests-integration/run-inside.sh logged-in mail (587, 465) is never taken for it
+  sh tests-acceptance/phases/21-mail-doors.sh $label: checked as mail from outside (OXPANEL_SMTP_FROM_SELF)
+  sh tests-acceptance/phases/21-mail-doors.sh $label: not taken for mail from this server
+  sh tests-acceptance/phases/21-mail-doors.sh webmail sends (Roundcube: Message sent successfully)
 [Email] Site mail
   unit mail/policy sites_send_only_from_their_own_domains_within_the_limit
   unit mail/policy messages_are_parsed_and_rebuilt_safely
