@@ -24,6 +24,9 @@ IP="$(ip -4 -o addr show scope global | awk '{print $4}' | cut -d/ -f1 | head -1
 info "what this AlmaLinux 9 has to ask DNS with: $(rpm -q python3); dig: $(command -v dig || echo none) ($(rpm -q bind-utils 2>&1 | head -1)); dnf runs with $(head -1 /usr/bin/dnf | cut -c3-) ($(rpm -qf "$(head -1 /usr/bin/dnf | cut -c3-)" 2>&1))"
 check "python3 is there, as dnf itself needs it (install.sh --check asks with it)" bash -c 'command -v python3 && rpm -q --requires dnf | grep -q python3'
 
+# ACME accounts at the start: the one the client makes for the offline
+# directory below goes at the end (phase 20 expects only its own).
+ls /var/lib/oxpanel-acme/account/ 2>/dev/null | sort > /root/acc/acme-accounts.19
 cp -p /etc/resolv.conf /root/acc/resolv.conf.before
 ORIG="$(awk '$1 == "nameserver" {print $2; exit}' /etc/resolv.conf)"
 info "/etc/resolv.conf before: $(grep -v '^#' /etc/resolv.conf | tr '\n' ' ')"
@@ -110,6 +113,8 @@ check "the customer acres goes, with its sites" oxpanel-ctl tenant delete acres 
 pkill -f 'mail-client.py (resolver|blackhole)' 2>/dev/null || true
 cp -p /root/acc/resolv.conf.before /etc/resolv.conf
 if [ "$had_dropin" = 0 ]; then rm -f "$DROPIN"; systemctl daemon-reload; systemctl restart oxpanel-daemon; fi
+comm -13 /root/acc/acme-accounts.19 <(ls /var/lib/oxpanel-acme/account/ 2>/dev/null | sort) | while read -r f; do rm -f "/var/lib/oxpanel-acme/account/$f"; done
+check "no ACME account of this phase is left" bash -c 'diff /root/acc/acme-accounts.19 <(ls /var/lib/oxpanel-acme/account/ 2>/dev/null | sort)'
 check "/etc/resolv.conf is as it was" cmp /etc/resolv.conf /root/acc/resolv.conf.before
 check "the ACME setting is as it was" bash -c "test $had_dropin = 1 || test ! -e $DROPIN"
 eventually "the engine is back" 60 0.5 bash -c 'oxpanel-ctl mail host >/dev/null'
