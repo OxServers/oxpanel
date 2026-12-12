@@ -8,7 +8,10 @@ FROM docker.io/library/almalinux:9
 
 # gcc: Rust needs a C linker.  nginx/systemd/shadow-utils: the daemon's runtime
 # dependencies.  policycoreutils: restorecon.  util-linux: getent et al.
-RUN dnf -y install --setopt=install_weak_deps=False \
+# Current packages first: the systemd that runs the daemon decides what its
+# unit's sandbox allows (systemd 252-79, AlmaLinux 9.9, refuses openat2
+# under RestrictSUIDSGID); the tests must see the one servers have.
+RUN dnf -y upgrade --refresh && dnf -y install --setopt=install_weak_deps=False \
         gcc make git ca-certificates \
         nginx systemd shadow-utils policycoreutils libselinux-utils acl util-linux procps-ng \
     && dnf clean all \

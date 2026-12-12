@@ -94,7 +94,12 @@ ProtectProc=invisible
 ProcSubset=pid
 RestrictNamespaces=yes
 RestrictRealtime=yes
-RestrictSUIDSGID=yes
+# No RestrictSUIDSGID: from systemd 252-79 (AlmaLinux 9.9) it also answers
+# openat2() with ENOSYS (seccomp cannot look inside openat2's argument), and
+# the file manager's worker, which inherits this filter, confines every path
+# with openat2(RESOLVE_BENEATH). The engine never makes a set-uid or set-gid
+# file itself: every mode it sets is masked (validate::FILE_MODE_ALLOWED,
+# 0755 for archives), tested in files_tests.
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 KeyringMode=private

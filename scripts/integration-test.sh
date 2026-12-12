@@ -31,7 +31,7 @@ for _ in $(seq 1 60); do
   case "$state" in running|degraded) break ;; esac
   sleep 1
 done
-echo "[it] systemd state: ${state:-unknown}"
+echo "[it] systemd state: ${state:-unknown}; $(podman exec "$NAME" sh -c 'cat /etc/almalinux-release; rpm -q systemd' | tr '\n' ' ')"
 
 podman exec "$NAME" bash /work/tests-integration/run-inside.sh
 echo "[it] PASS"

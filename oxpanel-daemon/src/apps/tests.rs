@@ -1133,6 +1133,8 @@ async fn the_account_units_are_exact() -> R {
         (
             super::units::Program::Php,
             [
+                "--property",
+                "RestrictSUIDSGID=yes",
                 "--",
                 bin::PHP_CLI,
                 "-d",
@@ -1198,7 +1200,6 @@ async fn the_account_units_are_exact() -> R {
             "ProtectProc=invisible".to_owned(),
             "RestrictNamespaces=yes".to_owned(),
             "RestrictRealtime=yes".to_owned(),
-            "RestrictSUIDSGID=yes".to_owned(),
             "LockPersonality=yes".to_owned(),
             "SystemCallArchitectures=native".to_owned(),
         ] {

@@ -947,7 +947,9 @@ impl FileService {
             "ProcSubset=pid".to_owned(),
             "RestrictNamespaces=yes".to_owned(),
             "RestrictRealtime=yes".to_owned(),
-            "RestrictSUIDSGID=yes".to_owned(),
+            // No RestrictSUIDSGID: systemd 252-79 (AlmaLinux 9.9) makes it
+            // refuse openat2(), which confines every path of the job; the
+            // worker masks every mode it sets (no set-uid or set-gid bit).
             "LockPersonality=yes".to_owned(),
             "MemoryDenyWriteExecute=yes".to_owned(),
             "SystemCallArchitectures=native".to_owned(),

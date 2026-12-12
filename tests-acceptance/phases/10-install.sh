@@ -6,7 +6,7 @@
 cd "$(dirname "$0")/.."; source phases/lib.sh
 INSTALL="${INSTALL:-git}"
 echo "== phase 10: install ($INSTALL)"
-info "host: $(cat /etc/almalinux-release) · kernel $(uname -r) · selinux $(getenforce)"
+info "host: $(cat /etc/almalinux-release) · kernel $(uname -r) · $(rpm -q systemd) · selinux $(getenforce)"
 
 # Extract the first ```sh block that follows a given markdown heading.
 handbook_block() { awk -v h="$1" 'index($0,h)==1{f=1;next} f&&/^```sh/{c=1;next} f&&c&&/^```/{exit} f&&c{print}' HANDBOOK.md; }

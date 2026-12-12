@@ -1449,12 +1449,14 @@ async fn a_job_runs_sandboxed_as_the_tenant_and_comes_back_finished() -> Result<
         "ProtectSystem=strict".into(),
         "PrivateNetwork=yes".into(),
         "PrivateDevices=yes".into(),
-        "RestrictSUIDSGID=yes".into(),
         "RemainAfterExit=yes".into(),
         "RuntimeMaxSec=7200".into(),
     ] {
         assert!(prop(&wanted), "{wanted} missing from {args:?}");
     }
+    // systemd 252-79 (AlmaLinux 9.9) answers openat2() with ENOSYS under
+    // RestrictSUIDSGID, and the job confines every path with openat2.
+    assert!(!prop("RestrictSUIDSGID=yes"), "{args:?}");
     assert!(args.ends_with(&[
         "--".to_owned(),
         h.ctx.config.worker_exe.display().to_string(),

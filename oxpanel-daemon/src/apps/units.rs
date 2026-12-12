@@ -100,13 +100,17 @@ pub fn command(
         "ProtectProc=invisible".to_owned(),
         "RestrictNamespaces=yes".to_owned(),
         "RestrictRealtime=yes".to_owned(),
-        "RestrictSUIDSGID=yes".to_owned(),
         "LockPersonality=yes".to_owned(),
         "SystemCallArchitectures=native".to_owned(),
     ];
     if program == Program::Worker {
         // Rust needs no writable-executable memory (PHP's PCRE JIT does).
+        // No RestrictSUIDSGID for the worker: systemd 252-79 (AlmaLinux 9.9)
+        // makes it refuse openat2(), which confines every path the worker
+        // touches; the worker sets no mode with a set-uid or set-gid bit.
         properties.push("MemoryDenyWriteExecute=yes".to_owned());
+    } else {
+        properties.push("RestrictSUIDSGID=yes".to_owned());
     }
     for p in properties {
         cmd = cmd.arg("--property").arg(p);
