@@ -901,6 +901,30 @@ async fn host_facts_flag_a_single_server() {
     );
 }
 
+/// The stock `named.service` not running is the expected answer: the
+/// question is marked as one whose exit status is the answer, so the engine
+/// does not log "command failed" for it (twice a minute on a host with DNS
+/// hosting, engine 0.5.4).
+#[tokio::test]
+async fn asking_whether_the_stock_named_runs_is_not_a_failure() {
+    let h = harness().await;
+    h.sys.clear_calls();
+    let f = facts(&h.ctx).await.unwrap();
+    assert!(f.enabled);
+    let asks: Vec<_> = h
+        .sys
+        .calls_to(bin::SYSTEMCTL)
+        .into_iter()
+        .filter(|c| c.args.iter().any(|a| a == "is-active"))
+        .collect();
+    assert!(
+        asks.iter()
+            .any(|c| c.args.iter().any(|a| a == bind::STOCK_SERVICE)),
+        "{asks:?}"
+    );
+    assert!(asks.iter().all(|c| c.status_is_answer), "{asks:?}");
+}
+
 /// Found by phase 80: a tenant could create the zone
 /// `catalog.oxpanel.invalid`, the engine's own catalog. The server's
 /// configuration then held two zone statements of that name, the checker

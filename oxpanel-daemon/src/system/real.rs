@@ -109,6 +109,8 @@ impl System for RealSystem {
                 if !result.success() && spec.secret_input {
                     // The tool may have echoed its input, which carries a secret.
                     warn!(command = %spec.display(), code = ?result.code, "command failed (stderr withheld: its input carried a secret)");
+                } else if !result.success() && spec.status_is_answer {
+                    debug!(command = %spec.display(), code = ?result.code, "answered no");
                 } else if !result.success() {
                     warn!(command = %spec.display(), code = ?result.code, stderr = %result.stderr_lossy(), "command failed");
                 }

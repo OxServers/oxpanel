@@ -810,7 +810,11 @@ pub async fn enable_services(ctx: &Ctx) -> Result<()> {
 pub async fn unit_active(ctx: &Ctx, unit: &str) -> Result<bool> {
     Ok(ctx
         .sys
-        .run(systemctl(ctx).args(["is-active", "--quiet", "--", unit]))
+        .run(
+            systemctl(ctx)
+                .args(["is-active", "--quiet", "--", unit])
+                .status_is_answer(),
+        )
         .await?
         .success())
 }

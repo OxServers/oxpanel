@@ -223,16 +223,16 @@ pub async fn login_banning(ctx: &Ctx) -> Result<LoginBanning> {
             detail: "login banning is not set up (install.sh --fail2ban)".to_owned(),
         });
     }
-    let running =
-        ctx.sys.is_installed(bin::FAIL2BAN_SERVER).await
-            && ctx
-                .sys
-                .run(
-                    crate::system::CommandSpec::new(bin::SYSTEMCTL, ctx.config.command_timeout)
-                        .args(["is-active", "--quiet", "--", "fail2ban.service"]),
-                )
-                .await?
-                .success();
+    let running = ctx.sys.is_installed(bin::FAIL2BAN_SERVER).await
+        && ctx
+            .sys
+            .run(
+                crate::system::CommandSpec::new(bin::SYSTEMCTL, ctx.config.command_timeout)
+                    .args(["is-active", "--quiet", "--", "fail2ban.service"])
+                    .status_is_answer(),
+            )
+            .await?
+            .success();
     let detail = if running {
         format!(
             "fail2ban is running with OxPanel's jails: {}",

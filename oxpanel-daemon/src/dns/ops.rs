@@ -282,11 +282,9 @@ pub(super) async fn unit_active(ctx: &Ctx, unit: &str) -> Result<bool> {
     Ok(ctx
         .sys
         .run(
-            CommandSpec::new(bin::SYSTEMCTL, ctx.config.command_timeout).args([
-                "is-active",
-                "--quiet",
-                unit,
-            ]),
+            CommandSpec::new(bin::SYSTEMCTL, ctx.config.command_timeout)
+                .args(["is-active", "--quiet", unit])
+                .status_is_answer(),
         )
         .await?
         .success())

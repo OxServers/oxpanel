@@ -50,6 +50,9 @@ pub struct CommandSpec {
     /// The input carries a secret: it is never printed, and what the program
     /// writes to stderr is not logged (a tool may echo its input there).
     pub secret_input: bool,
+    /// The exit status is the answer (`systemctl is-active`: 0 active, 3
+    /// not): a non-zero status is not a failure and is not logged as one.
+    pub status_is_answer: bool,
 }
 
 /// A secret input is not part of the debug representation.
@@ -66,7 +69,8 @@ impl std::fmt::Debug for CommandSpec {
             .field("run_as", &self.run_as)
             .field("timeout", &self.timeout)
             .field("stdin", &stdin)
-            .finish()
+            .field("status_is_answer", &self.status_is_answer)
+            .finish_non_exhaustive()
     }
 }
 
@@ -79,7 +83,16 @@ impl CommandSpec {
             timeout,
             stdin: None,
             secret_input: false,
+            status_is_answer: false,
         }
+    }
+
+    /// A question whose exit status is the answer (`systemctl is-active
+    /// --quiet UNIT`): "no" is expected, not a failure to warn about.
+    #[must_use]
+    pub fn status_is_answer(mut self) -> Self {
+        self.status_is_answer = true;
+        self
     }
 
     /// Feed `input` to the program's standard input.
@@ -243,6 +256,13 @@ fn lossy_capped(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_is_marked_only_when_asked() {
+        let plain = CommandSpec::new("/usr/bin/systemctl", Duration::from_secs(1));
+        assert!(!plain.status_is_answer);
+        assert!(plain.status_is_answer().status_is_answer);
+    }
 
     #[test]
     fn root_plan_is_verbatim() {

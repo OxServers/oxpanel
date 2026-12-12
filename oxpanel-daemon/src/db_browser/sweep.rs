@@ -116,7 +116,11 @@ async fn ensure_layout(ctx: &Ctx) -> Result<()> {
 async fn unit_active(ctx: &Ctx) -> Result<bool> {
     Ok(ctx
         .sys
-        .run(systemctl(ctx).args(["is-active", "--quiet", "--", SERVICE]))
+        .run(
+            systemctl(ctx)
+                .args(["is-active", "--quiet", "--", SERVICE])
+                .status_is_answer(),
+        )
         .await?
         .success())
 }
